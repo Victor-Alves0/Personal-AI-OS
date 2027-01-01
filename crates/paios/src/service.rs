@@ -10,7 +10,7 @@ use paios_core::store::{Doc, Plan};
 use paios_core::{Access, Body, Draft, Filter, Id, Store, Strength, VersionId, text, time};
 use paios_vault::{Random, Record, Vault};
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Answer = Result<String, String>;
@@ -34,8 +34,14 @@ fn now() -> u64 {
 }
 
 impl Service {
-    pub fn open(root: &Path, state: &Path, password: &[u8], random: Random) -> Result<Service, paios_vault::Error> {
-        let (vault, opened) = Vault::open(root, state, password, random)?;
+    pub fn open(
+        root: &Path,
+        state: &Path,
+        copies: &[PathBuf],
+        password: &[u8],
+        random: Random,
+    ) -> Result<Service, paios_vault::Error> {
+        let (vault, opened) = Vault::open(root, state, copies, password, random)?;
         let mut problems = opened.problems;
         let mut events = Vec::with_capacity(opened.records.len());
         let mut mine = Vec::new();
@@ -105,9 +111,27 @@ impl Service {
         out
     }
 
-    /// Consumes the service, leaving everything in order on disk.
-    pub fn close(mut self) {
+    /// Leaves everything in order on disk, before closing.
+    pub fn finish(&mut self) {
         self.erase_forgotten();
+    }
+
+    pub fn copier(&self) -> paios_vault::Copier {
+        self.vault.copier()
+    }
+
+    /// Takes in what another device wrote.
+    pub fn receive(&mut self, records: Vec<Record>) {
+        for r in records {
+            let text = String::from_utf8(r.data).map_err(|e| e.to_string());
+            match text.and_then(|t| Event::decode(&t).map_err(|e| e.to_string())) {
+                Ok(e) => {
+                    self.erase |= matches!(e.body, Body::Forget { .. });
+                    self.store.apply(VersionId { device: r.device, seq: r.seq }, e);
+                }
+                Err(e) => self.problems.push(format!("record {:016x}-{}: {e}", r.device, r.seq)),
+            }
+        }
     }
 
     pub fn answer(&mut self, access: &Access, request: &Json) -> Answer {

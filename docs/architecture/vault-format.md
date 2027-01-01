@@ -32,6 +32,8 @@ Binary values are base64, standard alphabet, **without padding**. Integers insid
 
 Changing any of these fields makes step 2 fail. Changing the password rewrites only this file.
 
+After the first password change there is also `"rev":n`, the number of changes, and the context ends with a space and that number. Between two copies, the greater is the newer.
+
 **Without `vault.json`, not even the right password opens the vault.** Every copy must include it.
 
 ## Log files
@@ -41,6 +43,8 @@ The first line identifies the file and is not encrypted:
 ```json
 {"paios":1,"vault":"<32 hex>","device":"<16 hex>","segment":1,"cipher":"blake2b-chacha20poly1305"}
 ```
+
+When a file is rewritten to leave out what was forgotten, `"rev":n` comes last in this line and grows by one. Between two healthy copies of a file, the greater `rev` is the newer; with the same `rev`, the longer.
 
 Each following line is a record:
 

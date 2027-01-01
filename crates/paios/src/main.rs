@@ -35,6 +35,12 @@ paios: one memory for all your AIs
   paios clients                          who is connected
   paios disconnect AI
 
+  paios copy FOLDER [--off]              keep an encrypted copy there, and receive
+                                         what other devices put in it
+  paios copies                           where they are and how they are
+  paios sync                             update them now
+  paios restore FOLDER                   bring the vault from a copy
+
   paios remember TEXT|-  [--space S] [--tag T]... [--data K=V]...
                          [--until DATE] [--private] [--replaces ID]
   paios search TEXT      [--space S] [--tag T]... [--since DATE] [--before DATE]
@@ -56,6 +62,8 @@ Dates are YYYY-MM-DD, in UTC. The vault folder can be set with --vault or PAIOS_
 const LOCKED: u8 = 3;
 
 const LOCKED_HINT: &str = "The vault is locked. Open it with: paios unlock";
+
+const NO_COPIES: &str = "no copies yet, see: paios copy";
 
 enum Fail {
     Usage(String),
@@ -173,6 +181,24 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             let f = vec![("name".into(), name.into()), ("seconds".into(), time.as_secs().into()), password()?];
             Ok(client.ask("allow", f)?)
         }
+        "copy" => copy(a, &place),
+        "copies" => {
+            a.end()?;
+            let folders = Settings::load(&place.private()?)?.copies;
+            if folders.is_empty() {
+                return Ok(NO_COPIES.into());
+            }
+            match place.client() {
+                Ok(mut c) => Ok(c.ask("copies", vec![])?),
+                _ => Ok(folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("\n")),
+            }
+        }
+        "sync" => {
+            a.end()?;
+            let report = place.client()?.ask("sync", vec![])?;
+            Ok(if report.is_empty() { NO_COPIES.into() } else { report })
+        }
+        "restore" => restore(a, &place),
         "config" => config(a, &place),
         "disconnect" => connect::disconnect(a, &place),
         "clients" => connect::list(a, &place),
@@ -272,6 +298,47 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
     }
     s.save(&dir).map_err(Fail::Usage)?;
     Ok(format!("{s}\nvalid from the next unlock"))
+}
+
+fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
+    let off = a.flag("off");
+    let folder = PathBuf::from(a.text()?);
+    a.end()?;
+    let dir = place.private()?;
+    let mut s = Settings::load(&dir)?;
+    if off {
+        let folder = std::path::absolute(folder).map_err(|e| e.to_string())?;
+        let before = s.copies.len();
+        s.copies.retain(|c| *c != folder);
+        if s.copies.len() == before {
+            return Err(Fail::Other(format!("{} is not a copy, see: paios copies", folder.display())));
+        }
+        s.save(&dir)?;
+        return Ok("no longer updated, its files were left there".into());
+    }
+    let folder = paios_vault::prepare_copy(&place.root, &folder).map_err(|e| e.to_string())?;
+    if !s.copies.contains(&folder) {
+        s.copies.push(folder.clone());
+        s.save(&dir)?;
+    }
+    match place.client() {
+        Ok(mut c) => Ok(c.ask("sync", vec![])?),
+        _ => Ok(format!("{}: will be filled at the next unlock", folder.display())),
+    }
+}
+
+fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
+    let folder = PathBuf::from(a.text()?);
+    a.end()?;
+    let folder = paios_vault::restore(&folder, &place.root).map_err(|e| e.to_string())?;
+    // From now on, both computers meet in that folder.
+    let dir = place.private()?;
+    let mut s = Settings::load(&dir)?;
+    if !s.copies.contains(&folder) {
+        s.copies.push(folder);
+        s.save(&dir)?;
+    }
+    Ok(format!("Vault restored in {}\nOpen it, with the same password: paios unlock", place.root.display()))
 }
 
 fn filters(a: &mut Args) -> Vec<(String, Json)> {

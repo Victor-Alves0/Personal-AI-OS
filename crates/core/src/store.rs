@@ -98,6 +98,8 @@ pub struct Store {
     /// devices, and both are kept until someone decides.
     heads: BTreeMap<Id, Vec<u32>>,
     forgotten: HashSet<Id>,
+    /// Versions replaced before they arrived, as may happen between devices.
+    outdated: HashSet<VersionId>,
     /// Live notes by the hash of their text, to avoid duplicates.
     same: HashMap<u64, Vec<u32>>,
     hasher: RandomState,
@@ -152,9 +154,14 @@ impl Store {
                 self.heads.remove(&id).unwrap_or_default()
             }
             Body::Put { id, .. } if self.forgotten.contains(&id) => Vec::new(),
+            // Its replacement came first.
+            Body::Put { .. } if self.outdated.remove(&version) => Vec::new(),
             Body::Put { id, replaces, note } => {
                 let heads = self.heads.entry(id).or_default();
-                let gone = heads.extract_if(.., |d| replaces.contains(&self.docs[*d as usize].version)).collect();
+                let gone: Vec<u32> =
+                    heads.extract_if(.., |d| replaces.contains(&self.docs[*d as usize].version)).collect();
+                let here = |v: &VersionId| gone.iter().any(|d| self.docs[*d as usize].version == *v);
+                self.outdated.extend(replaces.iter().filter(|v| !here(v)));
                 let doc = self.docs.len() as u32;
                 heads.push(doc);
                 self.same.entry(self.hasher.hash_one(&note.text)).or_default().push(doc);
@@ -404,6 +411,22 @@ mod tests {
         assert_ne!(b.put(&ai, work(true), None).unwrap(), blind);
         let reader = Access { write: false, ..ai };
         assert!(matches!(b.put(&reader, work(false), None), Err(Error::Denied(_))));
+    }
+
+    #[test]
+    fn a_replacement_may_arrive_first() {
+        let (mut s, id) = (Store::default(), Id([7; 10]));
+        let v = |seq| VersionId { device: seq, seq };
+        let put = |clock, replaces, text: &str| Event {
+            clock,
+            at: clock,
+            by: "x".into(),
+            body: Body::Put { id, replaces, note: note(text) },
+        };
+        s.apply(v(2), put(2, vec![v(1)], "new"));
+        s.apply(v(1), put(1, vec![], "old"));
+        assert_eq!((s.conflicts(), s.len()), (0, 1));
+        assert_eq!(s.read(&Access::owner(), &id.text()).unwrap()[0].note.text, "new");
     }
 
     #[test]
