@@ -397,7 +397,11 @@ mod tests {
         }
         assert!(matches!(b.put(&ai, note("x"), None), Err(Error::Denied(_))));
         let work = |private| Note { space: "work".into(), private, ..note("y") };
-        assert!(matches!(b.put(&ai, work(true), None), Err(Error::Denied(_))));
+        // It may save a private note, but not see it afterwards, nor learn
+        // that the same one was already there.
+        let blind = b.put(&ai, work(true), None).unwrap();
+        assert!(matches!(b.store.read(&ai, &blind.text()), Err(Error::NotFound(_))));
+        assert_ne!(b.put(&ai, work(true), None).unwrap(), blind);
         let reader = Access { write: false, ..ai };
         assert!(matches!(b.put(&reader, work(false), None), Err(Error::Denied(_))));
     }
