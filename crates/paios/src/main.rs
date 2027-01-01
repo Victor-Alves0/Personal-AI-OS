@@ -1,0 +1,339 @@
+//! `paios`: one memory for all your AIs.
+#![forbid(unsafe_code)]
+
+mod args;
+mod service;
+mod session;
+
+use args::{Args, data_field, duration};
+use paios_core::json::Json;
+use paios_core::time;
+use paios_crypto::{PasswordCost, wipe};
+use session::{Client, Limits};
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const HELP: &str = "\
+paios: one memory for all your AIs
+
+  paios init [--memory MIB]              create the vault
+  paios unlock [--idle 15m] [--max 8h]   open it with the password
+  paios lock                             close it now
+  paios status
+  paios passwd                           change the password
+
+  paios remember TEXT|-  [--space S] [--tag T]... [--data K=V]...
+                         [--until DATE] [--private] [--replaces ID]
+  paios search TEXT      [--space S] [--tag T]... [--since DATE] [--before DATE]
+                         [--limit 5] [--excerpt 160]
+  paios read ID...       [--from BYTE] [--max 8000]
+  paios query            [--space S] [--tag T]... [--since DATE] [--before DATE]
+                         [--where K=V]... [--count] [--sum K]
+                         [--by K|tag|space|month|year] [--limit 20]
+  paios forget ID
+
+  paios import FILE|-    one JSON note per line: {\"text\":\"...\"}
+  paios export           the same format, NOT encrypted, to the output
+
+Dates are YYYY-MM-DD, in UTC. The vault folder can be set with --vault or PAIOS_VAULT.";
+
+/// The vault is closed. Programs can tell it apart from other errors.
+const LOCKED: u8 = 3;
+
+enum Fail {
+    Usage(String),
+    Locked,
+    Other(String),
+}
+
+impl From<String> for Fail {
+    fn from(s: String) -> Fail {
+        Fail::Other(s)
+    }
+}
+
+fn main() -> ExitCode {
+    let all: Vec<String> = match std::env::args_os().skip(1).map(|a| a.into_string()).collect() {
+        Ok(a) => a,
+        Err(_) => {
+            eprintln!("arguments must be UTF-8");
+            return ExitCode::from(2);
+        }
+    };
+    if let [cmd, root, state, idle, total] = &all[..]
+        && cmd == "serve-vault"
+    {
+        let seconds = |s: &str| std::time::Duration::from_secs(s.parse().unwrap_or(0));
+        let limits = Limits { idle: seconds(idle), total: seconds(total) };
+        session::run(Path::new(root), Path::new(state), limits)
+    }
+    match run(all) {
+        Ok(text) => {
+            // A closed pipe, as in `paios export | head`, is not an error.
+            let _ = writeln!(std::io::stdout(), "{text}");
+            ExitCode::SUCCESS
+        }
+        Err(Fail::Usage(m)) => {
+            eprintln!("{m}\nSee: paios help");
+            ExitCode::from(2)
+        }
+        Err(Fail::Locked) => {
+            eprintln!("The vault is locked. Open it with: paios unlock");
+            ExitCode::from(LOCKED)
+        }
+        Err(Fail::Other(m)) => {
+            eprintln!("{m}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+struct Place {
+    root: PathBuf,
+    state: PathBuf,
+}
+
+impl Place {
+    fn client(&self) -> Result<Client, Fail> {
+        if !self.root.join("vault.json").exists() {
+            return Err(Fail::Other(format!(
+                "There is no vault in {}. Create one with: paios init",
+                self.root.display()
+            )));
+        }
+        Client::connect(&self.root, &self.state)?.ok_or(Fail::Locked)
+    }
+}
+
+fn run(all: Vec<String>) -> Result<String, Fail> {
+    let mut a = Args::parse(all).map_err(Fail::Usage)?;
+    let io = |e: std::io::Error| Fail::Other(e.to_string());
+    let chosen = a.one("vault").or_else(|| std::env::var("PAIOS_VAULT").ok().filter(|v| !v.is_empty()));
+    let root = match chosen {
+        Some(v) => std::path::absolute(v).map_err(io)?,
+        None => paios_platform::vault_dir().map_err(io)?,
+    };
+    let place = Place { root, state: paios_platform::state_dir().map_err(io)? };
+    match a.command.clone().as_str() {
+        "help" | "" => Ok(HELP.into()),
+        "version" => Ok(format!("paios {}", env!("CARGO_PKG_VERSION"))),
+        "init" => init(&mut a, &place),
+        "unlock" => unlock(&mut a, &place),
+        "passwd" => passwd(a, &place),
+        "lock" => {
+            a.end()?;
+            match place.client() {
+                Ok(mut c) => Ok(c.ask("lock", vec![])?),
+                Err(Fail::Locked) => Ok("locked".into()),
+                Err(e) => Err(e),
+            }
+        }
+        "status" => {
+            a.end()?;
+            match place.client() {
+                Ok(mut c) => Ok(c.ask("status", vec![])?),
+                Err(Fail::Locked) => Ok("locked".into()),
+                Err(e) => Err(e),
+            }
+        }
+        "remember" => remember(a, &place),
+        "search" => {
+            let mut f = filters(&mut a);
+            f.extend(a.numbers(&["limit", "excerpt"])?);
+            f.push(("text".into(), a.text()?.into()));
+            a.end()?;
+            Ok(place.client()?.ask("search", f)?)
+        }
+        "read" => {
+            let mut f = a.numbers(&["from", "max"])?;
+            let ids = std::mem::take(&mut a.rest);
+            if ids.is_empty() {
+                return Err(Fail::Usage("which memory?".into()));
+            }
+            f.push(("ids".into(), Json::Arr(ids.into_iter().map(Json::Str).collect())));
+            a.end()?;
+            Ok(place.client()?.ask("read", f)?)
+        }
+        "query" => {
+            let mut f = filters(&mut a);
+            f.extend(a.numbers(&["limit"])?);
+            f.push(("where".into(), a.many("where")));
+            f.push(("count".into(), a.flag("count").into()));
+            for k in ["sum", "by"] {
+                f.extend(a.one(k).map(|v| (k.to_string(), v.into())));
+            }
+            a.end()?;
+            Ok(place.client()?.ask("query", f)?)
+        }
+        "forget" => {
+            let id = a.text()?;
+            a.end()?;
+            Ok(place.client()?.ask("forget", vec![("id".into(), id.into())])?)
+        }
+        "import" => import(a, &place),
+        "export" => {
+            a.end()?;
+            let (mut c, mut from) = (place.client()?, 0u64);
+            let mut out = std::io::stdout().lock();
+            loop {
+                let text = c.ask("export", vec![("from".into(), from.into())])?;
+                let (next, notes) = text.split_once('\n').unwrap_or(("end", ""));
+                out.write_all(notes.as_bytes()).map_err(io)?;
+                match next.parse() {
+                    Ok(n) => from = n,
+                    Err(_) => std::process::exit(out.flush().is_err() as i32),
+                }
+            }
+        }
+        other => Err(Fail::Usage(format!("unknown command: {other}"))),
+    }
+}
+
+fn filters(a: &mut Args) -> Vec<(String, Json)> {
+    let mut f = vec![("tags".to_string(), a.many("tag"))];
+    for k in ["space", "since", "before"] {
+        f.extend(a.one(k).map(|v| (k.to_string(), v.into())));
+    }
+    f
+}
+
+fn new_password() -> Result<String, Fail> {
+    let ask = |p| paios_platform::password(p).map_err(|e| Fail::Other(e.to_string()));
+    let first = ask("New password")?;
+    if first.chars().count() < 8 {
+        return Err(Fail::Other("Use at least 8 characters. Four or more random words are a good choice.".into()));
+    }
+    if std::io::stdin().is_terminal() && ask("Repeat it")? != first {
+        return Err(Fail::Other("The passwords are different.".into()));
+    }
+    Ok(first)
+}
+
+fn forget_text(s: String) {
+    wipe(&mut s.into_bytes());
+}
+
+fn cost(a: &mut Args) -> Result<PasswordCost, Fail> {
+    let Some(m) = a.one("memory") else { return Ok(PasswordCost::DEFAULT) };
+    // OWASP sets 19 MiB as the minimum.
+    match m.parse::<u32>() {
+        Ok(m @ 19..=4096) => Ok(PasswordCost { memory_kib: m * 1024, ..PasswordCost::DEFAULT }),
+        _ => Err(Fail::Usage("--memory takes from 19 to 4096 MiB".into())),
+    }
+}
+
+fn init(a: &mut Args, place: &Place) -> Result<String, Fail> {
+    let cost = cost(a)?;
+    a.end()?;
+    if place.root.join("vault.json").exists() {
+        return Err(Fail::Other(format!("There is already a vault in {}.", place.root.display())));
+    }
+    if std::io::stdin().is_terminal() {
+        eprintln!("Nobody can recover this password. Without it, the vault is lost.");
+    }
+    let password = new_password()?;
+    let made = paios_vault::create(&place.root, password.as_bytes(), cost, paios_platform::random);
+    forget_text(password);
+    made.map_err(|e| e.to_string())?;
+    Ok(format!("Vault created in {}\nOpen it with: paios unlock", place.root.display()))
+}
+
+fn unlock(a: &mut Args, place: &Place) -> Result<String, Fail> {
+    let time = |v: Option<String>, default: &str| duration(&v.unwrap_or_else(|| default.into())).map_err(Fail::Usage);
+    let limits = Limits { idle: time(a.one("idle"), "15m")?, total: time(a.one("max"), "8h")? };
+    a.end()?;
+    match place.client() {
+        Ok(_) => return Ok("already open".into()),
+        Err(Fail::Locked) => {}
+        Err(e) => return Err(e),
+    }
+    let password = paios_platform::password("Password").map_err(|e| e.to_string())?;
+    let result = session::unlock(&place.root, &place.state, &password, &limits);
+    forget_text(password);
+    Ok(format!("open, {}", result?))
+}
+
+fn passwd(mut a: Args, place: &Place) -> Result<String, Fail> {
+    let cost = cost(&mut a)?;
+    a.end()?;
+    let old = paios_platform::password("Current password").map_err(|e| e.to_string())?;
+    let new = new_password()?;
+    let r = paios_vault::change_password(&place.root, old.as_bytes(), new.as_bytes(), cost, paios_platform::random);
+    forget_text(old);
+    forget_text(new);
+    r.map_err(|e| e.to_string())?;
+    Ok("Password changed. Copies made before still open with the old one.".into())
+}
+
+fn remember(mut a: Args, place: &Place) -> Result<String, Fail> {
+    let mut f = Vec::new();
+    for (flag, key) in [("space", "space"), ("replaces", "replaces")] {
+        f.extend(a.one(flag).map(|v| (key.to_string(), v.into())));
+    }
+    if let Some(d) = a.one("until") {
+        let t = time::parse(&d).ok_or_else(|| Fail::Usage(format!("bad date {d}, use YYYY-MM-DD")))?;
+        f.push(("until".into(), t.into()));
+    }
+    f.push(("private".into(), a.flag("private").into()));
+    f.push(("tags".into(), a.many("tag")));
+    let mut data = Vec::new();
+    for d in a.all("data") {
+        data.push(data_field(&d).map_err(Fail::Usage)?);
+    }
+    let text = match a.rest.len() {
+        0 if !data.is_empty() => String::new(),
+        _ => a.text()?,
+    };
+    a.end()?;
+    f.push(("data".into(), Json::Obj(data)));
+    let mut client = place.client()?;
+    let text = if text == "-" {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
+        s.trim_end().into()
+    } else {
+        text
+    };
+    f.push(("text".into(), text.into()));
+    Ok(client.ask("remember", f)?)
+}
+
+fn import(mut a: Args, place: &Place) -> Result<String, Fail> {
+    let path = a.text()?;
+    a.end()?;
+    let mut client = place.client()?;
+    let input: Box<dyn BufRead> = if path == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(std::io::BufReader::new(std::fs::File::open(&path).map_err(|e| format!("{path}: {e}"))?))
+    };
+    let (mut saved, mut skipped, mut batch, mut size) = (0u64, 0u64, Vec::new(), 0);
+    let mut send = |batch: &mut Vec<Json>, done: usize| -> Result<(), Fail> {
+        let r = client.ask("import", vec![("notes".into(), Json::Arr(std::mem::take(batch)))]);
+        let r = r.map_err(|e| format!("{e} (in the group ending at line {done}; the previous groups were saved)"))?;
+        let (a, b) = r.split_once(' ').unwrap_or(("0", "0"));
+        saved += a.parse::<u64>().unwrap_or(0);
+        skipped += b.parse::<u64>().unwrap_or(0);
+        Ok(())
+    };
+    let mut n = 0;
+    for line in input.lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        n += 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        size += line.len();
+        batch.push(Json::parse(&line).map_err(|e| format!("line {n}: {e}"))?);
+        if batch.len() >= 1000 || size > 4 << 20 {
+            send(&mut batch, n)?;
+            size = 0;
+        }
+    }
+    if !batch.is_empty() {
+        send(&mut batch, n)?;
+    }
+    let again = if skipped > 0 { format!(", {skipped} were already there") } else { String::new() };
+    Ok(format!("{saved} saved{again}"))
+}

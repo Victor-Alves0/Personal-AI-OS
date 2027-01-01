@@ -1,0 +1,370 @@
+//! Answers requests while the vault is open.
+//!
+//! Answers are plain text, as short as they can be and still be useful: an AI
+//! pays for every token it reads.
+
+use paios_core::event::{self, Event};
+use paios_core::json::{Json, object};
+use paios_core::query::{Condition, Query, plain};
+use paios_core::store::{Doc, Plan};
+use paios_core::{Access, Body, Draft, Filter, Id, Store, Strength, VersionId, text, time};
+use paios_vault::{Random, Record, Vault};
+use std::fmt::Write;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type Answer = Result<String, String>;
+
+const RESULTS: usize = 5;
+const EXCERPT: usize = 160;
+const READ_BYTES: usize = 8000;
+const ROWS: usize = 20;
+
+pub struct Service {
+    vault: Vault,
+    store: Store,
+    random: Random,
+    /// Something was forgotten and is still written in this device's files.
+    erase: bool,
+    pub problems: Vec<String>,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Service {
+    pub fn open(root: &Path, state: &Path, password: &[u8], random: Random) -> Result<Service, paios_vault::Error> {
+        let (vault, opened) = Vault::open(root, state, password, random)?;
+        let mut problems = opened.problems;
+        let mut events = Vec::with_capacity(opened.records.len());
+        let mut mine = Vec::new();
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        let size = opened.records.len().div_ceil(workers).max(500);
+        let decoded: Vec<_> = std::thread::scope(|scope| {
+            let decode = |r: &Record| {
+                Event::decode(std::str::from_utf8(&r.data).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+            };
+            let pieces: Vec<_> = opened
+                .records
+                .chunks(size)
+                .map(|some| scope.spawn(move || some.iter().map(decode).collect::<Vec<_>>()))
+                .collect();
+            pieces.into_iter().flat_map(|p| p.join().expect("decoding does not panic")).collect()
+        });
+        for (r, event) in opened.records.into_iter().zip(decoded) {
+            match event {
+                Ok(e) => {
+                    if let (true, Body::Put { id, .. }) = (r.device == vault.device(), &e.body) {
+                        mine.push(*id);
+                    }
+                    events.push((VersionId { device: r.device, seq: r.seq }, e));
+                }
+                Err(e) => problems.push(format!("record {:016x}-{}: {e}", r.device, r.seq)),
+            }
+        }
+        let mut store = Store::default();
+        store.load(events);
+        let erase = mine.iter().any(|id| store.is_forgotten(id));
+        let mut s = Service { vault, store, random, erase, problems };
+        s.erase_forgotten();
+        Ok(s)
+    }
+
+    /// Removes from this device's files what was forgotten, here or elsewhere.
+    fn erase_forgotten(&mut self) {
+        if !std::mem::take(&mut self.erase) {
+            return;
+        }
+        let store = &self.store;
+        let result = self.vault.compact(|data| {
+            let event = std::str::from_utf8(data).ok().and_then(|s| Event::decode(s).ok());
+            // What is not understood is kept.
+            !matches!(event, Some(Event { body: Body::Put { id, .. }, .. }) if store.is_forgotten(&id))
+        });
+        if let Err(e) = result {
+            self.erase = true;
+            self.problems.push(format!("could not erase forgotten memories yet: {e}"));
+        }
+    }
+
+    /// Consumes the service, leaving everything in order on disk.
+    pub fn close(mut self) {
+        self.erase_forgotten();
+    }
+
+    pub fn answer(&mut self, access: &Access, request: &Json) -> Answer {
+        match request.get("op").and_then(Json::str).unwrap_or("") {
+            "remember" => self.remember(access, request),
+            "search" => self.search(access, request),
+            "read" => self.read(access, request),
+            "query" => self.query(access, request),
+            "forget" => self.forget(access, request),
+            "import" => self.import(access, request),
+            "export" => self.export(access, request),
+            "status" => Ok(self.status()),
+            other => Err(format!("unknown operation {other}")),
+        }
+    }
+
+    fn write(&mut self, events: Vec<Event>) -> Result<(), String> {
+        let records: Vec<Vec<u8>> = events.iter().map(|e| e.encode().into_bytes()).collect();
+        // First on disk, only then in memory.
+        let first = self.vault.append(&records).map_err(|e| format!("not saved: {e}"))?;
+        for (i, e) in events.into_iter().enumerate() {
+            self.store.apply(VersionId { device: self.vault.device(), seq: first + i as u64 }, e);
+        }
+        Ok(())
+    }
+
+    fn fresh(&self) -> Result<Id, String> {
+        let mut id = [0; 10];
+        (self.random)(&mut id).map_err(|e| e.to_string())?;
+        Ok(Id(id))
+    }
+
+    fn remember(&mut self, access: &Access, r: &Json) -> Answer {
+        let note = event::note_from(r).map_err(|e| e.to_string())?;
+        let replaces = r.get("replaces").and_then(Json::str).map(String::from);
+        let plan = self.store.plan(access, Draft { note, replaces }, self.fresh()?, now());
+        match plan.map_err(|e| e.to_string())? {
+            Plan::Exists(id) => Ok(format!("already saved {}", self.store.short(&id))),
+            Plan::Write(e) => {
+                let Body::Put { id, .. } = e.body else { unreachable!("a draft is always a put") };
+                self.write(vec![e])?;
+                Ok(format!("saved {}", self.store.short(&id)))
+            }
+        }
+    }
+
+    fn forget(&mut self, access: &Access, r: &Json) -> Answer {
+        let id = need(r, "id")?;
+        let e = self.store.plan_forget(access, id, now()).map_err(|e| e.to_string())?;
+        self.write(vec![e])?;
+        self.erase = true;
+        Ok("forgotten".into())
+    }
+
+    fn search(&mut self, access: &Access, r: &Json) -> Answer {
+        let question = need(r, "text")?;
+        let filter = filter(r)?;
+        let limit = number(r, "limit")?.unwrap_or(RESULTS).clamp(1, 100);
+        let excerpt = number(r, "excerpt")?.unwrap_or(EXCERPT).clamp(20, 4000);
+        let (strength, found) = self.store.search(access, question, &filter, limit, excerpt, now());
+        if found.is_empty() {
+            return Ok("nothing found".into());
+        }
+        let rows: Vec<(Id, String)> =
+            found.iter().map(|f| (f.doc.id, line(f.doc, f.excerpt, filter.space.is_none()))).collect();
+        let mut out = String::from(if strength == Strength::Weak { "weak matches\n" } else { "" });
+        for (id, row) in rows {
+            let _ = writeln!(out, "{} {row}", self.store.short(&id));
+        }
+        out.pop();
+        Ok(out)
+    }
+
+    fn read(&mut self, access: &Access, r: &Json) -> Answer {
+        let ids: Vec<&str> = match r.get("ids").and_then(Json::arr) {
+            Some(list) => list.iter().filter_map(Json::str).collect(),
+            None => need(r, "id")?.split([',', ' ']).filter(|s| !s.is_empty()).collect(),
+        };
+        let from = number(r, "from")?.unwrap_or(0);
+        let mut left = number(r, "max")?.unwrap_or(READ_BYTES).clamp(100, 1 << 20);
+        let mut out = String::new();
+        for id in ids {
+            let docs = match self.store.read(access, id) {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = writeln!(out, "{e}");
+                    continue;
+                }
+            };
+            if docs.len() > 1 {
+                let _ = writeln!(out, "conflict: {} versions, save one with replaces={id}", docs.len());
+            }
+            for d in docs {
+                let n = &d.note;
+                let _ = write!(out, "{id} {} by {}", time::date(d.at), d.by);
+                for (name, value) in [("space", &n.space), ("tags", &n.tags.join(","))] {
+                    if !value.is_empty() {
+                        let _ = write!(out, " {name}={value}");
+                    }
+                }
+                if let Some(u) = n.until {
+                    let _ = write!(out, " until={}", time::date(u));
+                }
+                out.push_str(if n.private { " private" } else { "" });
+                out.push_str(&data(d));
+                out.push('\n');
+                let start = n.text.ceil_char_boundary(from.min(n.text.len()));
+                let piece = text::cut(&n.text[start..], left);
+                left -= piece.len();
+                out.push_str(piece);
+                let end = start + piece.len();
+                if end < n.text.len() {
+                    let _ = write!(out, "\n[{} more bytes, from={end}]", n.text.len() - end);
+                }
+                out.push('\n');
+            }
+        }
+        out.truncate(out.trim_end().len());
+        Ok(out)
+    }
+
+    fn query(&mut self, access: &Access, r: &Json) -> Answer {
+        let text = |k: &str| r.get(k).and_then(Json::str).map(String::from);
+        let conditions = list(r, "where").iter().map(|c| Condition::parse(c)).collect::<Result<_, _>>();
+        let q = Query {
+            filter: filter(r)?,
+            conditions: conditions.map_err(|e| e.to_string())?,
+            sum: text("sum"),
+            by: text("by"),
+        };
+        let count = r.get("count").and_then(Json::bool).unwrap_or(false);
+        let mut out = String::new();
+        if count || q.sum.is_some() || q.by.is_some() {
+            for g in q.groups(&self.store, access) {
+                let name = if q.by.is_some() {
+                    format!("{} ", if g.name.is_empty() { "-" } else { &g.name })
+                } else {
+                    String::new()
+                };
+                let _ = match q.sum {
+                    Some(_) => writeln!(out, "{name}{} ({})", g.sum, g.count),
+                    None => writeln!(out, "{name}{}", g.count),
+                };
+            }
+        } else {
+            let limit = number(r, "limit")?.unwrap_or(ROWS).clamp(1, 1000);
+            let mut all: Vec<&Doc> = q.matches(&self.store, access).collect();
+            all.sort_by_key(|d| std::cmp::Reverse(d.at));
+            for d in all.iter().take(limit) {
+                let n = text::cut(&d.note.text, EXCERPT);
+                let _ = writeln!(out, "{} {}", self.store.short(&d.id), line(d, n, q.filter.space.is_none()));
+            }
+            if all.len() > limit {
+                let _ = writeln!(out, "[{} more]", all.len() - limit);
+            }
+        }
+        if out.is_empty() {
+            return Ok("nothing found".into());
+        }
+        out.pop();
+        Ok(out)
+    }
+
+    /// Takes many notes at once, saving them with a single disk write.
+    fn import(&mut self, access: &Access, r: &Json) -> Answer {
+        let notes = r.get("notes").and_then(Json::arr).ok_or("missing notes")?;
+        let mut events = Vec::new();
+        let mut skipped = 0;
+        for (i, j) in notes.iter().enumerate() {
+            let fail = |e: paios_core::Error| format!("note {}: {e}", i + 1);
+            let note = event::note_from(j).map_err(fail)?;
+            let at = j.get("at").and_then(Json::int).unwrap_or_else(now);
+            match self.store.plan(access, Draft { note, replaces: None }, self.fresh()?, at).map_err(fail)? {
+                Plan::Exists(_) => skipped += 1,
+                Plan::Write(mut e) => {
+                    if let Some(by) = j.get("by").and_then(Json::str).filter(|b| b.len() <= 64) {
+                        e.by = by.into();
+                    }
+                    events.push(e);
+                }
+            }
+        }
+        let n = events.len();
+        if n > 0 {
+            self.write(events)?;
+        }
+        Ok(format!("{n} {skipped}"))
+    }
+
+    /// One note per line, from the position `from` on. The first line is the
+    /// next position, or `end`.
+    fn export(&mut self, access: &Access, r: &Json) -> Answer {
+        let from = number(r, "from")?.unwrap_or(0);
+        let all = Filter::default();
+        let mut rest = self.store.list(access, &all).skip(from).peekable();
+        let (mut out, mut n) = (String::new(), from);
+        while out.len() < 1 << 20
+            && let Some(d) = rest.next()
+        {
+            let _ = writeln!(out, "{}", event::export(&d.id, d.at, &d.by, &d.note));
+            n += 1;
+        }
+        let next = if rest.peek().is_some() { n.to_string() } else { "end".into() };
+        Ok(format!("{next}\n{out}"))
+    }
+
+    pub fn status(&self) -> String {
+        let n = self.store.len();
+        let mut out = format!("{n} {}", if n == 1 { "memory" } else { "memories" });
+        if self.store.conflicts() > 0 {
+            let _ = write!(out, ", {} in conflict", self.store.conflicts());
+        }
+        for p in &self.problems {
+            let _ = write!(out, "\nwarning: {p}");
+        }
+        out
+    }
+}
+
+/// Date, space and text of a result, in one line.
+fn line(d: &Doc, excerpt: &str, show_space: bool) -> String {
+    let mut out = time::date(d.at);
+    if show_space && !d.note.space.is_empty() {
+        let _ = write!(out, " {}:", d.note.space);
+    }
+    out.push_str(&data(d));
+    for (i, word) in excerpt.split_whitespace().enumerate() {
+        out.push_str(if i == 0 && out.ends_with(' ') { "" } else { " " });
+        out.push_str(word);
+    }
+    // Tells whether reading the whole note is worth it, and what it costs.
+    if excerpt.len() < d.note.text.trim().len() {
+        let _ = write!(out, " [{} bytes]", d.note.text.len());
+    }
+    out
+}
+
+fn data(d: &Doc) -> String {
+    d.note.data.iter().map(|(k, v)| format!(" {k}={}", plain(v))).collect()
+}
+
+fn need<'a>(r: &'a Json, k: &str) -> Result<&'a str, String> {
+    r.get(k).and_then(Json::str).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("missing {k}"))
+}
+
+fn number(r: &Json, k: &str) -> Result<Option<usize>, String> {
+    match r.get(k) {
+        None => Ok(None),
+        Some(v) => v.int().map(|n| Some(n as usize)).ok_or_else(|| format!("bad {k}")),
+    }
+}
+
+fn list(r: &Json, k: &str) -> Vec<String> {
+    r.get(k).and_then(Json::arr).unwrap_or(&[]).iter().filter_map(Json::str).map(String::from).collect()
+}
+
+fn filter(r: &Json) -> Result<Filter, String> {
+    let day = |k: &str| match r.get(k).and_then(Json::str) {
+        None => Ok(None),
+        Some(s) => time::parse(s).map(Some).ok_or_else(|| format!("bad {k}, use YYYY-MM-DD")),
+    };
+    Ok(Filter {
+        space: r.get("space").and_then(Json::str).map(String::from),
+        tags: list(r, "tags"),
+        since: day("since")?,
+        before: day("before")?,
+    })
+}
+
+/// The envelope that travels through the channel.
+pub fn envelope(a: Answer) -> String {
+    match a {
+        Ok(t) => object([("ok", t.into())]),
+        Err(t) => object([("error", t.into())]),
+    }
+    .to_string()
+}

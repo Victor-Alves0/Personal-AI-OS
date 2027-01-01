@@ -1,0 +1,82 @@
+# Vault format, version 1
+
+Everything needed to read a vault without this program.
+
+```text
+vault/
+├── vault.json               password settings and the protected vault key
+└── log/
+    └── <device>/            16 hexadecimal digits
+        ├── 000001.jsonl     finished
+        └── 000002.jsonl     in use
+```
+
+Binary values are base64, standard alphabet, **without padding**. Integers inside cryptographic inputs are little-endian.
+
+## Primitives
+
+- `H(key, data, n)`: BLAKE2b with an `n`-byte digest, keyed when `key` is given (RFC 7693).
+- `seal(key, salt, context, text)`: ChaCha20-Poly1305 (RFC 8439) with key `H(key, salt, 32)`, a nonce of 12 zeros and `context` as associated data. `salt` is 24 random bytes, new every time, so each derived key encrypts one thing only. The result is the ciphertext followed by the 16-byte tag.
+
+## `vault.json`
+
+```json
+{"format":1,"vault":"<32 hex>","cipher":"blake2b-chacha20poly1305",
+ "password":{"algorithm":"argon2id","memory_kib":262144,"passes":3,"lanes":4,
+             "salt":"…","seal":"…","key":"…"}}
+```
+
+1. `lock = Argon2id(password, salt)`, version 0x13, 32 bytes, with the settings shown.
+2. `vault key = open(lock, seal, context, key)`, where `context` is the text `paios vault 1 <vault> argon2id <memory_kib> <passes> <lanes>`.
+3. `records key = H(vault key, "records", 32)`.
+
+Changing any of these fields makes step 2 fail. Changing the password rewrites only this file.
+
+**Without `vault.json`, not even the right password opens the vault.** Every copy must include it.
+
+## Log files
+
+The first line identifies the file and is not encrypted:
+
+```json
+{"paios":1,"vault":"<32 hex>","device":"<16 hex>","segment":1,"cipher":"blake2b-chacha20poly1305"}
+```
+
+Each following line is a record:
+
+```json
+{"n":12,"s":"<salt>","d":"<sealed>"}
+```
+
+- `n` grows within a device, across files. Gaps are allowed: they are erased records.
+- `d = seal(records key, s, context, previous ‖ content)`.
+- `context = H(first line without the line break, 32) ‖ n` as 8 bytes. A record moved to another file or position does not open.
+- `previous` is the tag of the record before it in the same file, or 16 zeros. It reveals removed records.
+
+## Content
+
+```json
+{"clock":7,"at":1798761600,"by":"owner","put":"<id>","replaces":["<device>-<n>"],
+ "text":"…","space":"…","tags":["…"],"data":{"amount":12.5},"until":1830297600,"private":true}
+{"clock":8,"at":1798761700,"by":"owner","forget":"<id>"}
+```
+
+- `id`: 80 random bits in 16 characters of `0123456789abcdefghjkmnpqrstvwxyz`.
+- `clock`: one more than the greatest this device had seen. Events apply in the order `clock`, device, `n`.
+- `replaces`: the versions this one takes the place of. Two versions that do not replace each other are a **conflict**, and both are kept.
+- `forget` is final, and wins over edits made elsewhere.
+- Dates are seconds since 1970, in UTC. Empty fields are left out.
+- A record with an unknown field is reported and skipped, never rewritten.
+
+## Reading after an accident
+
+| Found | Meaning | What to do |
+|---|---|---|
+| Last line without a line break | Power cut in a write never confirmed | Discard it |
+| Whole line that does not open | Damage or tampering | Report it, read the others, never erase it |
+| A number missing among the files | Lost file | Report it |
+| Less than this device once wrote | An older copy was restored | Continue as a **new device** |
+
+## What an encrypted vault still reveals
+
+How many records exist, their sizes, how many devices there are, and the dates of the files.

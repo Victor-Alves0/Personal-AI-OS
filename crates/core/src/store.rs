@@ -1,0 +1,470 @@
+//! The current state, rebuilt from the events, and the rules to change it.
+
+use crate::event::{Body, Event, Id, Note, VersionId};
+use crate::index::Index;
+use crate::{Error, Result, invalid};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+
+pub const MAX_TEXT: usize = 256 * 1024;
+/// Shortest identifier ever shown.
+const MIN_PREFIX: usize = 4;
+
+/// What a client may do. Checked before searching, so that what it cannot see
+/// does not even influence the result.
+#[derive(Clone, Debug)]
+pub struct Access {
+    pub name: String,
+    pub write: bool,
+    pub private: bool,
+    /// Nothing means every space.
+    pub spaces: Option<Vec<String>>,
+}
+
+impl Access {
+    /// The person, at their own terminal.
+    pub fn owner() -> Self {
+        Access { name: "owner".into(), write: true, private: true, spaces: None }
+    }
+    fn space(&self, s: &str) -> bool {
+        self.spaces.as_ref().is_none_or(|list| list.iter().any(|x| x == s))
+    }
+    fn sees(&self, n: &Note) -> bool {
+        (self.private || !n.private) && self.space(&n.space)
+    }
+}
+
+/// A current version of a memory.
+pub struct Doc {
+    pub id: Id,
+    pub version: VersionId,
+    pub at: u64,
+    pub by: String,
+    pub note: Note,
+    live: bool,
+}
+
+/// A memory to be written.
+#[derive(Default, Clone, Debug)]
+pub struct Draft {
+    pub note: Note,
+    /// Beginning of the identifier of the memory to replace.
+    pub replaces: Option<String>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Filter {
+    pub space: Option<String>,
+    /// All of them must be present.
+    pub tags: Vec<String>,
+    pub since: Option<u64>,
+    /// Exclusive.
+    pub before: Option<u64>,
+}
+
+impl Filter {
+    fn accepts(&self, d: &Doc) -> bool {
+        self.space.as_ref().is_none_or(|s| *s == d.note.space)
+            && self.tags.iter().all(|t| d.note.tags.contains(t))
+            && self.since.is_none_or(|t| d.at >= t)
+            && self.before.is_none_or(|t| d.at < t)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Strength {
+    Strong,
+    /// Only part of the question was found. The caller should say so.
+    Weak,
+}
+
+pub struct Found<'a> {
+    pub doc: &'a Doc,
+    pub excerpt: &'a str,
+}
+
+/// What to do with a draft.
+#[derive(Debug)]
+pub enum Plan {
+    Write(Event),
+    /// The very same note is already there.
+    Exists(Id),
+}
+
+#[derive(Default)]
+pub struct Store {
+    docs: Vec<Doc>,
+    /// Current versions of each memory. More than one is a conflict between
+    /// devices, and both are kept until someone decides.
+    heads: BTreeMap<Id, Vec<u32>>,
+    forgotten: HashSet<Id>,
+    /// Live notes by the hash of their text, to avoid duplicates.
+    same: HashMap<u64, Vec<u32>>,
+    hasher: RandomState,
+    clock: u64,
+    index: Index,
+}
+
+/// What can be searched in a memory.
+fn indexed(d: &Doc) -> Vec<&str> {
+    let n = &d.note;
+    [n.text.as_str(), n.space.as_str()].into_iter().chain(n.tags.iter().map(String::as_str)).collect()
+}
+
+/// Below this coverage a result is noise and is not returned.
+const NOISE: f32 = 0.2;
+const WEAK: f32 = 0.5;
+
+impl Store {
+    /// Applies events read from disk, in any order. Only for an empty store.
+    pub fn load(&mut self, mut events: Vec<(VersionId, Event)>) {
+        debug_assert!(self.docs.is_empty());
+        events.sort_by_key(|(v, e)| (e.clock, *v));
+        for (v, e) in events {
+            self.place(v, e);
+        }
+        self.index.add_all(&self.docs, indexed);
+        for (i, d) in self.docs.iter().enumerate() {
+            if !d.live {
+                self.index.remove(i as u32);
+            }
+        }
+    }
+
+    /// Applies one event that is already safe on disk.
+    pub fn apply(&mut self, version: VersionId, event: Event) {
+        let before = self.docs.len();
+        let gone = self.place(version, event);
+        if let Some(d) = self.docs.get(before) {
+            self.index.add(indexed(d));
+        }
+        for d in gone {
+            self.index.remove(d);
+        }
+    }
+
+    /// Everything but the index. Returns the versions that left.
+    fn place(&mut self, version: VersionId, event: Event) -> Vec<u32> {
+        self.clock = self.clock.max(event.clock);
+        let gone: Vec<u32> = match event.body {
+            Body::Forget { id } => {
+                self.forgotten.insert(id);
+                self.heads.remove(&id).unwrap_or_default()
+            }
+            Body::Put { id, .. } if self.forgotten.contains(&id) => Vec::new(),
+            Body::Put { id, replaces, note } => {
+                let heads = self.heads.entry(id).or_default();
+                let gone = heads.extract_if(.., |d| replaces.contains(&self.docs[*d as usize].version)).collect();
+                let doc = self.docs.len() as u32;
+                heads.push(doc);
+                self.same.entry(self.hasher.hash_one(&note.text)).or_default().push(doc);
+                self.docs.push(Doc { id, version, at: event.at, by: event.by, note, live: true });
+                gone
+            }
+        };
+        for doc in &gone {
+            let d = &mut self.docs[*doc as usize];
+            d.live = false;
+            let note = std::mem::take(&mut d.note);
+            let key = self.hasher.hash_one(&note.text);
+            if let Some(list) = self.same.get_mut(&key) {
+                list.retain(|x| x != doc);
+                if list.is_empty() {
+                    self.same.remove(&key);
+                }
+            }
+        }
+        gone
+    }
+
+    fn event(&self, access: &Access, now: u64, body: Body) -> Event {
+        Event { clock: self.clock + 1, at: now, by: access.name.clone(), body }
+    }
+
+    /// Checks a draft and turns it into the event to write. `fresh` is a new
+    /// random identifier.
+    pub fn plan(&self, access: &Access, draft: Draft, fresh: Id, now: u64) -> Result<Plan> {
+        let note = draft.note;
+        if !access.write {
+            return Err(Error::Denied("this client is read-only"));
+        }
+        if !access.space(&note.space) {
+            return Err(Error::Denied("space out of reach"));
+        }
+        if note.private && !access.private {
+            return Err(Error::Denied("private notes"));
+        }
+        if note.text.trim().is_empty() && note.data.is_empty() {
+            return invalid("nothing to remember");
+        }
+        if note.text.len() > MAX_TEXT {
+            return invalid(format!("text over {} KB, split it", MAX_TEXT / 1024));
+        }
+        if note.tags.len() > 32 || note.data.len() > 64 {
+            return invalid("too many tags or data fields");
+        }
+        let short = |s: &str| s.len() <= 64 && !s.chars().any(char::is_control);
+        let names = note.tags.iter().chain([&note.space]).chain(note.data.iter().map(|(k, _)| k));
+        if !names.into_iter().all(|s| short(s)) || note.tags.iter().any(|t| t.is_empty()) {
+            return invalid("spaces, tags and field names take 1 to 64 characters");
+        }
+        let (id, replaces) = match draft.replaces {
+            Some(prefix) => {
+                let id = self.resolve(access, &prefix)?;
+                (id, self.heads[&id].iter().map(|d| self.docs[*d as usize].version).collect())
+            }
+            None => {
+                // Figures may repeat for good reason, such as two equal expenses.
+                if note.data.is_empty()
+                    && let Some(d) = self.twin(&note)
+                {
+                    return Ok(Plan::Exists(d));
+                }
+                if self.heads.contains_key(&fresh) || self.forgotten.contains(&fresh) {
+                    return invalid("identifier already used, try again");
+                }
+                (fresh, Vec::new())
+            }
+        };
+        Ok(Plan::Write(self.event(access, now, Body::Put { id, replaces, note })))
+    }
+
+    fn twin(&self, note: &Note) -> Option<Id> {
+        let list = self.same.get(&self.hasher.hash_one(&note.text))?;
+        list.iter().map(|d| &self.docs[*d as usize]).find(|d| d.note == *note).map(|d| d.id)
+    }
+
+    pub fn plan_forget(&self, access: &Access, prefix: &str, now: u64) -> Result<Event> {
+        if !access.write {
+            return Err(Error::Denied("this client is read-only"));
+        }
+        let id = self.resolve(access, prefix)?;
+        Ok(self.event(access, now, Body::Forget { id }))
+    }
+
+    /// The memory whose identifier begins with `prefix`. A memory the client
+    /// may not see is "not found", without revealing that it exists.
+    pub fn resolve(&self, access: &Access, prefix: &str) -> Result<Id> {
+        let missing = || Error::NotFound(crate::text::cut(prefix, 32).into());
+        let (low, high) = Id::range(prefix).ok_or_else(missing)?;
+        let mut seen = self
+            .heads
+            .range(low..=high)
+            .filter(|(_, heads)| heads.iter().all(|d| access.sees(&self.docs[*d as usize].note)));
+        match (seen.next(), seen.next()) {
+            (Some((id, _)), None) => Ok(*id),
+            (None, _) => Err(missing()),
+            _ => Err(Error::Ambiguous(prefix.into())),
+        }
+    }
+
+    /// The shortest beginning that identifies this memory.
+    pub fn short(&self, id: &Id) -> String {
+        let before = self.heads.range(..id).next_back().map_or(0, |(o, _)| id.common(o));
+        let after = self.heads.range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded)).next();
+        let n = before.max(after.map_or(0, |(o, _)| id.common(o))) + 1;
+        id.text()[..n.clamp(MIN_PREFIX, Id::LEN)].into()
+    }
+
+    /// Current versions of a memory. More than one means a conflict.
+    pub fn read(&self, access: &Access, prefix: &str) -> Result<Vec<&Doc>> {
+        let id = self.resolve(access, prefix)?;
+        Ok(self.heads[&id].iter().map(|d| &self.docs[*d as usize]).collect())
+    }
+
+    pub fn search(
+        &mut self,
+        access: &Access,
+        question: &str,
+        filter: &Filter,
+        limit: usize,
+        excerpt: usize,
+        now: u64,
+    ) -> (Strength, Vec<Found<'_>>) {
+        let question = self.index.question(question);
+        let docs = &self.docs;
+        let hits = self.index.search(&question, limit, |d| {
+            let d = &docs[d as usize];
+            d.live && access.sees(&d.note) && filter.accepts(d) && d.note.until.is_none_or(|u| u > now)
+        });
+        let strong = hits.first().is_some_and(|h| h.coverage >= WEAK);
+        let found = hits
+            .iter()
+            .filter(|h| h.coverage >= NOISE)
+            .map(|h| {
+                let doc = &self.docs[h.doc as usize];
+                Found { doc, excerpt: self.index.excerpt(&question, &doc.note.text, excerpt) }
+            })
+            .collect();
+        (if strong { Strength::Strong } else { Strength::Weak }, found)
+    }
+
+    /// Everything the client may see, from the oldest to the newest.
+    pub fn list<'a>(&'a self, access: &'a Access, filter: &'a Filter) -> impl Iterator<Item = &'a Doc> {
+        self.docs.iter().filter(move |d| d.live && access.sees(&d.note) && filter.accepts(d))
+    }
+
+    pub fn is_forgotten(&self, id: &Id) -> bool {
+        self.forgotten.contains(id)
+    }
+    pub fn len(&self) -> usize {
+        self.heads.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.heads.is_empty()
+    }
+    pub fn conflicts(&self) -> usize {
+        self.heads.values().filter(|h| h.len() > 1).count()
+    }
+    pub fn words(&self) -> usize {
+        self.index.words()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Bench {
+        store: Store,
+        seq: u64,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            Bench { store: Store::default(), seq: 0 }
+        }
+        fn write(&mut self, e: Event) -> VersionId {
+            self.seq += 1;
+            let v = VersionId { device: 1, seq: self.seq };
+            self.store.apply(v, e);
+            v
+        }
+        fn put(&mut self, a: &Access, note: Note, replaces: Option<&str>) -> Result<Id> {
+            let draft = Draft { note, replaces: replaces.map(Into::into) };
+            let fresh = Id([(self.seq * 37 % 251) as u8 + 1, self.seq as u8, 3, 4, 5, 6, 7, 8, 9, 10]);
+            match self.store.plan(a, draft, fresh, 100 + self.seq)? {
+                Plan::Exists(id) => Ok(id),
+                Plan::Write(e) => {
+                    let Body::Put { id, .. } = e.body else { unreachable!() };
+                    self.write(e);
+                    Ok(id)
+                }
+            }
+        }
+        fn find(&mut self, a: &Access, q: &str) -> Vec<String> {
+            let (_, f) = self.store.search(a, q, &Filter::default(), 10, 100, 0);
+            f.iter().map(|f| f.doc.note.text.clone()).collect()
+        }
+    }
+
+    fn note(text: &str) -> Note {
+        Note { text: text.into(), ..Note::default() }
+    }
+
+    #[test]
+    fn replace_forget_and_duplicates() {
+        let (mut b, me) = (Bench::new(), Access::owner());
+        let id = b.put(&me, note("lives in Paris"), None).unwrap();
+        assert_eq!(b.put(&me, note("lives in Paris"), None).unwrap(), id);
+        assert_eq!(b.store.len(), 1);
+        let short = b.store.short(&id);
+        assert_eq!(b.put(&me, note("lives in Rome"), Some(&short)).unwrap(), id);
+        assert!(b.find(&me, "Paris").is_empty());
+        assert_eq!(b.find(&me, "Rome"), ["lives in Rome"]);
+        let e = b.store.plan_forget(&me, &short, 1).unwrap();
+        b.write(e);
+        assert!(b.find(&me, "Rome").is_empty());
+        assert!(matches!(b.store.read(&me, &short), Err(Error::NotFound(_))));
+        assert!(b.put(&me, note("lives in Paris"), None).is_ok());
+    }
+
+    #[test]
+    fn permissions_come_first() {
+        let (mut b, me) = (Bench::new(), Access::owner());
+        let secret = b.put(&me, Note { private: true, ..note("salary raise") }, None).unwrap();
+        let home = b.put(&me, Note { space: "home".into(), ..note("salary day") }, None).unwrap();
+        b.put(&me, Note { space: "work".into(), ..note("salary table") }, None).unwrap();
+        let ai = Access { name: "ai".into(), write: true, private: false, spaces: Some(vec!["work".into()]) };
+        assert_eq!(b.find(&ai, "salary"), ["salary table"]);
+        for id in [secret, home] {
+            assert!(matches!(b.store.read(&ai, &id.text()), Err(Error::NotFound(_))));
+            assert!(matches!(b.store.plan_forget(&ai, &id.text(), 1), Err(Error::NotFound(_))));
+            let work = Note { space: "work".into(), ..note("x") };
+            assert!(matches!(b.put(&ai, work, Some(&id.text())), Err(Error::NotFound(_))));
+        }
+        assert!(matches!(b.put(&ai, note("x"), None), Err(Error::Denied(_))));
+        let work = |private| Note { space: "work".into(), private, ..note("y") };
+        assert!(matches!(b.put(&ai, work(true), None), Err(Error::Denied(_))));
+        let reader = Access { write: false, ..ai };
+        assert!(matches!(b.put(&reader, work(false), None), Err(Error::Denied(_))));
+    }
+
+    #[test]
+    fn a_duplicate_does_not_reveal_what_is_hidden() {
+        let (mut b, me) = (Bench::new(), Access::owner());
+        let hidden = b.put(&me, Note { private: true, ..note("same words") }, None).unwrap();
+        let ai = Access { private: false, ..Access::owner() };
+        assert_ne!(b.put(&ai, note("same words"), None).unwrap(), hidden);
+    }
+
+    #[test]
+    fn devices_that_disagree_keep_both_versions() {
+        let id = Id([9; 10]);
+        let v = |device, seq| VersionId { device, seq };
+        let put = |clock, replaces, text: &str| Event {
+            clock,
+            at: clock,
+            by: "x".into(),
+            body: Body::Put { id, replaces, note: note(text) },
+        };
+        let events = vec![
+            (v(1, 1), put(1, vec![], "draft")),
+            (v(1, 2), put(2, vec![v(1, 1)], "from one")),
+            (v(2, 1), put(2, vec![v(1, 1)], "from two")),
+        ];
+        let me = Access::owner();
+        // The result must not depend on the order of arrival.
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let mut s = Store::default();
+            s.load(order.iter().map(|i| events[*i].clone()).collect());
+            let both: Vec<_> = s.read(&me, &id.text()).unwrap().iter().map(|d| d.note.text.clone()).collect();
+            assert_eq!(both, ["from one", "from two"]);
+            assert_eq!(s.conflicts(), 1);
+            let draft = Draft { note: note("agreed"), replaces: Some(id.text()) };
+            let Ok(Plan::Write(e)) = s.plan(&me, draft, Id([1; 10]), 5) else { panic!() };
+            s.apply(v(1, 3), e);
+            assert_eq!(s.conflicts(), 0);
+            assert_eq!(s.read(&me, &id.text()).unwrap()[0].note.text, "agreed");
+        }
+        // Forgetting wins over an edit made elsewhere at the same time.
+        let mut s = Store::default();
+        let mut all = events.clone();
+        all.push((v(2, 2), Event { clock: 3, at: 3, by: "x".into(), body: Body::Forget { id } }));
+        all.push((v(1, 9), put(4, vec![v(1, 2)], "late edit")));
+        s.load(all);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn honest_about_not_knowing() {
+        let (mut b, me) = (Bench::new(), Access::owner());
+        for i in 0..50 {
+            b.put(&me, note(&format!("the meeting number {i} is on the calendar")), None).unwrap();
+        }
+        b.put(&me, note("the dentist is on Friday"), None).unwrap();
+        let f = Filter::default();
+        assert_eq!(b.store.search(&me, "when is the dentist", &f, 5, 80, 0).0, Strength::Strong);
+        let (s, found) = b.store.search(&me, "what is the wifi password", &f, 5, 80, 0);
+        assert!(s == Strength::Weak && found.is_empty());
+    }
+
+    #[test]
+    fn expired_notes_leave_the_search() {
+        let (mut b, me) = (Bench::new(), Access::owner());
+        b.put(&me, Note { until: Some(50), ..note("promotion code") }, None).unwrap();
+        let f = Filter::default();
+        assert_eq!(b.store.search(&me, "promotion", &f, 5, 80, 49).1.len(), 1);
+        assert_eq!(b.store.search(&me, "promotion", &f, 5, 80, 50).1.len(), 0);
+    }
+}

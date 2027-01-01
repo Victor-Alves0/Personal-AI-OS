@@ -1,0 +1,11 @@
+[package]
+name = "paios-core"
+description = "What a memory is, how it is found and who may see it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

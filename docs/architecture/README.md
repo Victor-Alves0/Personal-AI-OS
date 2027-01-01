@@ -1,217 +1,202 @@
-# Arquitetura
+# Architecture
 
-**Versão 0.1** · 1 de janeiro de 2027 · Proposta, ainda sem código
+**Version 0.2** · January 1, 2027 · Stages 1 to 3 built
 
-Gráfico editável: [`arquitetura.drawio`](arquitetura.drawio) · [abrir no draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
+Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
-## 1. Objetivo
+## 1. Goal
 
-Um programa que roda na máquina da pessoa e dá a todas as suas IAs a mesma memória, guardada com segurança e em mais de um lugar.
+A program on the person's own machine that gives all their AIs the same memory, kept safely and in more than one place.
 
-| Requisito | Significa |
+| Requirement | Means |
 |---|---|
-| **Da pessoa** | Funciona sem conta, sem servidor de terceiros e sem internet |
-| **Seguro** | Nada legível no disco nem nas cópias |
-| **Leve** | Sem uso, não consome processador nem memória |
-| **Durável** | Queda de energia não perde o que foi confirmado |
-| **Portátil** | Linux, Windows e macOS primeiro; celular depois |
-| **Sem dependências** | Só a biblioteca padrão do Rust, com uma decisão aberta sobre criptografia (seção 9) |
+| **Theirs** | Works with no account, no third-party server and no internet |
+| **Safe** | Nothing readable on disk or in the copies |
+| **Light** | While unused, takes no processor time or memory |
+| **Cheap to read** | Spends as few AI tokens as possible |
+| **Durable** | A power cut loses nothing that was confirmed |
+| **Portable** | Linux, Windows and macOS first; phones later |
+| **No dependencies** | Only Rust's standard library, with ciphers copied into the repository |
 
-**Fora do objetivo:** executar modelos de IA de conversa, substituir um gerenciador de senhas ou servir várias pessoas no mesmo cofre.
+**Not a goal:** running chat models, replacing a password manager, or serving several people from one vault.
 
-## 2. Visão geral
+## 2. Overview
 
-![Visão geral](1-visao-geral.png)
+![Overview](1-overview.png)
 
-Um único executável, com nome provisório `paios`, faz três papéis:
+A single executable, `paios`, plays three roles:
 
-| Comando | Papel | Vive enquanto |
+| Command | Role | Lives while | State |
+|---|---|---|---|
+| `paios unlock` | Asks for the password and starts the **core** | The vault is open | Built |
+| `paios search` and others | One-off command | The task lasts | Built |
+| `paios mcp` | **Bridge** between an AI and the core | The AI is open | Stage 4 |
+| Local HTTP | For the person's own programs | The vault is open | Stage 4 |
+| `paios sync` | Copies the vault | The task lasts | Stage 5 |
+
+Claude Code and Codex already know how to start a program by command, so there is no service to install.
+
+## 3. In the background, or only when called?
+
+**Only when called, as a session.** The core is born when the person opens the vault and ends by itself.
+
+![On and off](2-on-and-off.png)
+
+| Mode | For | Against |
 |---|---|---|
-| `paios unlock` | Pede a senha e inicia o **núcleo** | O cofre estiver aberto |
-| `paios mcp` | **Ponte** entre uma IA e o núcleo | A IA estiver aberta |
-| `paios sync` e outros | Comando pontual | Terminar a tarefa |
+| Always in the background | Immediate answer | Consumes while unused; keys exposed for longer; a service to install on each system |
+| One process per call | Nothing stays in memory | Would ask for the password **on every call**, with a wait each time |
+| **Session on demand** | One password per session, nothing running when closed | The vault must be opened before use |
 
-A ponte é iniciada pelo próprio Claude Code ou Codex, que já sabem abrir um programa por comando. Não há serviço a instalar.
+- **A closed vault and a finished core are the same thing.** There is no "locked" core with forgotten keys.
+- It closes after 15 minutes without use, 8 hours in total, or by command. Both times are adjustable, and time asleep counts.
+- **The password never goes through the AI.**
+- Copying does not need the vault open. Scheduling will use the system's own scheduler.
 
-## 3. Segundo plano ou só quando chamado?
+This revises [study 003](../research/003-hermes.md), which suggested a resident program over HTTP.
 
-**Só quando chamado, com uma sessão.** O núcleo nasce quando a pessoa abre o cofre e termina sozinho.
+## 4. How it works
 
-![Liga e desliga](2-liga-e-desliga.png)
+### Saving
 
-| Modo | Vantagem | Problema |
-|---|---|---|
-| Sempre em segundo plano | Resposta imediata | Consome sem uso; chaves expostas por mais tempo; exige instalar serviço em cada sistema |
-| Um processo por chamada | Nada fica na memória | Pediria a senha **a cada chamada**, com segundos de espera |
-| **Sessão sob demanda** | Uma senha por sessão, consumo zero quando fechado | É preciso abrir o cofre antes de usar |
+1. The core checks permission, size and format.
+2. The record gets an identifier, author and date, and is encrypted.
+3. The line is added to the file, and the system confirms it reached the disk.
+4. **Only then** is the answer given, and the index updated.
 
-Regras:
+An identical note is not saved twice. Notes with figures are the exception: two equal expenses may both be real.
 
-- **Cofre fechado e núcleo terminado são a mesma coisa.** Não existe núcleo "bloqueado" com chaves esquecidas.
-- Fecha após 15 minutos sem uso, 8 horas no total ou por comando. Os tempos são ajustáveis.
-- Ao fechar, termina a gravação em curso, sobrescreve as chaves e sai.
-- Com o cofre fechado, a IA recebe um aviso claro. **A senha nunca passa pela IA.**
-- Copiar e sincronizar não exigem o cofre aberto. O agendamento usa o agendador do próprio sistema.
+### Searching
 
-Isto **revisa** o [estudo 003](../research/003-hermes.md), que sugeria um programa residente por HTTP. O centro único continua; deixa de ser permanente.
+1. Filters by permission, space, tags and validity come **before** the search.
+2. Words are weighted by rarity (BM25). Similar spellings count less. Scripts without spaces are compared by pairs of characters.
+3. The answer has one line per result, or "nothing found". When only part of the question matched, it says "weak matches".
+4. The AI chooses, and asks for the text with `read`.
 
-## 4. Como funciona
+### Spending few tokens
 
-### Gravar
-
-1. A IA chama `remember`. A ponte repassa ao núcleo com a identidade daquela IA.
-2. O núcleo confere permissão, tamanho e formato.
-3. O registro recebe identificador, origem e data, e é cifrado.
-4. A linha é acrescentada ao arquivo e o sistema confirma que foi para o disco.
-5. **Só então** a IA recebe a confirmação, e o índice é atualizado.
-
-Repetir o mesmo pedido, com a mesma chave de repetição, não duplica a memória.
-
-### Buscar
-
-1. `search` filtra por permissão, projeto e validade, e só depois procura.
-2. Devolve poucas linhas curtas com identificador e um nível de confiança, ou "não há memória sobre isso".
-3. A IA escolhe e pede o texto com `read`.
-
-### Operações
-
-| Operação | Faz |
+| Measure | Effect |
 |---|---|
-| `remember` | Grava uma memória nova, ou uma que substitui outra |
-| `search` | Encontra |
-| `read` | Lê uma ou várias pelo identificador |
-| `query` | Filtra, conta e soma dados |
-| `forget` | Apaga |
+| Plain text instead of JSON | No quotes, braces or repeated names |
+| Shortest unique identifier | Usually 4 characters |
+| Best excerpt, up to 160 bytes | Short notes need no second call |
+| Size of the whole note shown | The AI knows the cost before reading |
+| `query` counts and adds | The AI does not read every record to do arithmetic |
+| Limits on every answer | No surprise of thousands of tokens |
 
-## 5. O cofre no disco
+## 5. The vault on disk
 
 ```text
-cofre/
-├── vault.json              versão, parâmetros da senha e chave do cofre protegida
+vault/
+├── vault.json              password settings and protected key
 └── log/
-    ├── <aparelho-a>/
-    │   ├── 000001.jsonl    completo, não muda mais
-    │   └── 000002.jsonl    em uso
-    └── <aparelho-b>/
+    ├── <device-a>/
+    │   ├── 000001.jsonl    finished
+    │   └── 000002.jsonl    in use
+    └── <device-b>/
         └── 000001.jsonl
 ```
 
-- **Uma linha, um registro.** Cada linha é um JSON com número de sequência, dados da cifra e conteúdo cifrado. Uma linha estragada não invalida as outras.
-- **Cada aparelho só escreve nos seus arquivos.** Juntar dois aparelhos é juntar arquivos, sem dois deles disputando o mesmo.
-- **Linhas encadeadas.** Cada uma confirma a anterior, o que revela alteração, troca de ordem ou falta no meio.
-- **Última linha incompleta**, por queda de energia, é detectada e descartada ao abrir. Ela nunca tinha sido confirmada.
-- **Índices não vão para o disco.** São refeitos ao abrir. Isso evita guardar texto legível e elimina índice desatualizado. Revisar se abrir ficar lento.
-- **Um só gravador.** Uma trava de arquivo impede dois núcleos no mesmo cofre.
-- `vault.json` é **indispensável**: sem ele, nem a senha certa abre o cofre. Toda cópia o inclui.
+The details are in [vault format](vault-format.md).
 
-**Edição simultânea.** Se dois aparelhos mudarem a mesma memória sem conexão, as duas versões ficam guardadas e o conflito é mostrado. Nada é descartado em silêncio.
+- **One line, one record.** A damaged line does not invalidate the others.
+- **Each device writes only its own files.** Joining two devices is joining files.
+- **Each record gets its own key**, from a random salt. Restoring an old copy can never repeat a key.
+- **Linked lines** reveal changes, swaps and removals in the middle.
+- **Indexes never touch the disk.** They are rebuilt when opening.
+- **One writer.** A file lock prevents two cores on the same vault.
 
-**Apagar de verdade.** `forget` esconde na hora e, na limpeza, o arquivo é reescrito sem a memória. Cópias antigas ainda a contêm até serem substituídas; o programa precisa dizer isso.
+**Simultaneous edits.** If two devices change the same memory while apart, both versions are kept and the conflict is shown.
 
-## 6. Componentes
+**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Three limits: each device erases only its own files, when it next opens; old copies keep the memory until replaced; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
+
+## 6. Components
 
 ```mermaid
 flowchart LR
-  APP["paios<br/>comandos, MCP, HTTP"] --> CORE["core<br/>memória, regras, busca"]
-  APP --> VAULT["vault<br/>formato e gravação"]
-  APP --> PLAT["platform<br/>disco, relógio, aleatoriedade, senha"]
+  APP["paios<br/>commands, session, answers"] --> CORE["core<br/>memory, rules, search"]
+  APP --> VAULT["vault<br/>format and writing"]
+  APP --> PLAT["platform<br/>system calls"]
   VAULT --> CORE
-  VAULT --> CRYPTO["crypto<br/>cifra, senha, chaves"]
-  PLAT --> CORE
+  VAULT --> CRYPTO["crypto<br/>cipher, password, keys"]
 ```
 
-| Parte | Responsabilidade | Não pode |
+| Part | Responsible for | May not |
 |---|---|---|
-| `core` | O que é uma memória, permissões, busca | Acessar disco, rede ou relógio diretamente |
-| `crypto` | Cifrar e derivar chaves | Conhecer memórias |
-| `vault` | Ler, gravar e conferir o formato | Conhecer MCP ou HTTP |
-| `platform` | O que muda entre sistemas | Conter regra do projeto |
-| `paios` | Juntar tudo e falar com o mundo | Conter regra do projeto |
+| `core` | What a memory is, permissions, search | Touch disk, network, clock or randomness |
+| `crypto` | Encrypting and deriving keys | Know about memories |
+| `vault` | Reading, writing and checking the format | Know what a record means |
+| `platform` | What changes between systems | Hold project rules |
+| `paios` | Joining it all and talking to the world | Hold rules about memories |
 
-O `core` define as interfaces de que precisa, e as outras partes as cumprem. Por isso ele pode ser testado sem disco e reaproveitado no celular.
+`unsafe` code is forbidden everywhere but in `platform`, which needs it for system calls.
 
-**Comunicação entre ponte e núcleo.** Linux e macOS: *socket* local em pasta só da pessoa. Windows: conexão em `127.0.0.1`, porque o *socket* local do Rust ainda é experimental ali. Nos dois casos, com credencial.
+**Local channel.** Linux and macOS use a local socket in a folder only the person can open. Windows uses a port on `127.0.0.1` with a secret, because Rust's local sockets are still experimental there.
 
-## 7. Segurança
+## 7. Security
 
-| Situação | Protege? | Como |
+| Situation | Protected? | How |
 |---|:-:|---|
-| Computador ou pen drive roubado, cofre fechado | Sim | Tudo cifrado; depende de **senha forte** |
-| Nuvem invadida ou curiosa | Sim | Só recebe arquivos cifrados |
-| Cópia alterada por terceiros | Detecta | Cifra autenticada e linhas encadeadas |
-| Cópia trocada por uma versão antiga | Em parte | Comparação com o último estado visto em cada aparelho |
-| Página da internet tentando acessar a porta local | Sim | Só `127.0.0.1`, origem conferida e credencial |
-| IA lendo além do devido | Limita | Credencial e permissões por IA |
-| Memória com instrução maliciosa | Limita | Conteúdo entregue como dado, com origem visível |
-| Programa malicioso na mesma conta, cofre aberto | **Não** | Pode ler a memória do processo ou a tela |
-| Senha esquecida, sem chave de recuperação | **Não** | Não há porta dos fundos |
-| Provedor da IA | **Não** | O que a IA lê é enviado a quem a fornece |
+| Stolen computer or USB stick, vault closed | Yes | All encrypted; depends on a **strong password** |
+| Broken into or curious cloud | Yes | Only receives encrypted files |
+| Copy altered by others | Detected | Authenticated encryption and linked lines |
+| Copy replaced by an older one | In part | Each device remembers how far its own log went |
+| Web page trying to reach the local port | Yes | Requires the secret |
+| AI reading more than it should | Limited | Permissions per AI: the rules exist, the identification comes in stage 4 |
+| Memory with a malicious instruction | Limited | Author always visible in `read` |
+| Malicious program in the same account, vault open | **No** | It can use the same channel |
+| Forgotten password | **No** | There is no back door |
+| The AI provider | **No** | What an AI reads goes to whoever runs it |
 
-O último ponto merece destaque: **o cofre é local, mas a resposta a uma busca segue para a empresa daquela IA.** Por isso as permissões por IA fazem parte do núcleo desde o início, e memórias poderão ser marcadas como "nunca entregar a IA externa".
+The last one deserves attention: **the vault is local, but the answer to a search goes to that AI's company.** Hence notes can be marked `private`, to be handed only to clients allowed to see them. Until stage 4, every program that reaches the channel counts as the person.
 
-Os arquivos cifrados ainda revelam tamanho, quantidade de registros, número de aparelhos e datas.
+**Keys.** The password protects a random vault key, and that key protects the data. Changing the password does not encrypt everything again. Whoever has an old copy and the old password can still open it. If the password leaked, the vault key must change too, which is still to be built.
 
-**Chaves.** A senha protege uma chave de cofre aleatória; ela cifra os dados. Trocar a senha não recifra tudo. Quem tiver uma cópia antiga e a senha antiga ainda a abre; se a senha vazou, troca-se também a chave do cofre. Detalhes no [estudo 004](../research/004-harpocrates.md).
+**Not reviewed.** No independent specialist has examined this code.
 
-## 8. Por que assim
+## 8. Why
 
-| Nº | Decisão | Alternativa recusada | Motivo | Rever se |
+| # | Decision | Rejected | Reason | Revisit if |
 |---|---|---|---|---|
-| D1 | Sessão sob demanda | Serviço permanente | Consumo zero e menos exposição | Surgir acesso remoto |
-| D2 | Um núcleo para todas as IAs | Um por IA | Uma senha, um gravador | Não previsto |
-| D3 | Ponte MCP por comando; HTTP opcional | Só HTTP | Nada a configurar; menos portas abertas | Um cliente só aceitar HTTP |
-| D4 | Registro só de acréscimo, em linhas | Banco SQL | Recuperável, simples, sem dependência | Passar de centenas de milhares de registros |
-| D5 | Arquivo por aparelho | Arquivo único | Sincronia sem disputa | Não previsto |
-| D6 | Índice só na memória | Índice no disco | Mais seguro e sem dessincronia | Abrir levar mais de 3 segundos |
-| D7 | Cópia por pastas | Integração com cada nuvem | Serve a qualquer nuvem, disco ou servidor; dispensa TLS próprio | A pessoa não tiver como sincronizar pastas |
-| D8 | Caminho da senha só simétrico | Híbrido em tudo | Já resiste ao ataque quântico conhecido | Houver chave pública: aí, sempre híbrido |
-| D9 | Extensões como programas separados | Código carregado no núcleo | Extensão com defeito não alcança as chaves | Não previsto |
+| D1 | Session on demand | Permanent service | No consumption, less exposure | Remote access is needed |
+| D2 | One core for all AIs | One per AI | One password, one writer | Not expected |
+| D3 | MCP bridge by command; HTTP optional | HTTP only | Nothing to configure; fewer open ports | A client only accepts HTTP |
+| D4 | Own append-only log | SQLite and others | Encrypted, mergeable, no dependency; faster search in [study 006](../research/006-thesaurus.md) | Hundreds of thousands of records |
+| D5 | Files per device | A single file | Sync without disputes | Not expected |
+| D6 | Index only in memory | Index on disk | Safer, never out of date | Opening takes over 3 seconds. **At 50,000 notes it takes 2.8** |
+| D7 | Copies through folders | Integration with each cloud | Works with any cloud, disk or server | People cannot sync folders |
+| D8 | Password path only symmetric | Hybrid everywhere | Already resists the known quantum attack | A public key appears: then always hybrid |
+| D9 | Extensions as separate programs | Code loaded into the core | A faulty extension cannot reach the keys | Not expected |
+| D10 | Ciphers copied into the repository | Dependency, or our own | Reviewed code without a dependency | A safety notice upstream |
+| D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
-## 9. Decisões em aberto
+**Still open:** the recovery key to print when creating the vault, and the final name of the command.
 
-| Nº | Questão | Recomendação |
+## 9. Extensions
+
+| Extension | Enters through | Requires |
 |---|---|---|
-| A1 | Criptografia e "zero dependências" | Copiar código verificado para o repositório; não escrever o nosso |
-| A2 | Licença do projeto | Apache-2.0 ou MIT, antes de receber contribuições |
-| A3 | Nome do comando | `paios`, provisório |
-| A4 | Chave de recuperação impressa | Oferecer ao criar o cofre, opcional |
-| A5 | Idioma da documentação | Inglês, por ser aberto a todos |
+| New AI or program | MCP or HTTP | A credential |
+| New place for copies | Copy command | A folder |
+| Search by meaning | New index in `core` | Optional local model |
+| Writing with the vault closed | Inbox | Hybrid public key |
+| Attachments | New folder in the vault | Encryption in blocks |
+| **Visual interface, optional** | Local HTTP | Nothing in the core |
+| Phone | `core`, `vault` and `crypto` as a library | New `platform` |
+| Access away from home | The person's tunnel, such as VPN or SSH | Revisiting D1 |
 
-A1 precisa ser resolvida antes da etapa 2; A2, antes de copiar código de terceiros.
+The interface will let people see, show and maintain their data. It stays outside the core, so whoever does not want it pays nothing for it.
 
-## 10. Expansões
+## 10. Stages
 
-Cada uma entra por um ponto já previsto, sem mudar o formato do cofre.
+![Progress](3-progress.png)
 
-| Expansão | Entra por | Exige |
+| Stage | Done when | State |
 |---|---|---|
-| Nova IA ou programa | MCP ou HTTP | Uma credencial |
-| Novo destino de cópia | Comando de cópia | Uma pasta |
-| Busca por significado | Novo índice no `core` | Modelo local opcional |
-| Gravar com o cofre fechado | Caixa de entrada | Chave pública híbrida |
-| Anexos | Pasta nova no cofre | Cifra em blocos |
-| Tela própria | HTTP local | Nada no núcleo |
-| Celular | `core`, `vault` e `crypto` como biblioteca | `platform` novo |
-| Acesso de fora de casa | Túnel da pessoa, como VPN ou SSH | Rever D1 |
-
-## 11. Etapas
-
-![Acompanhamento](3-acompanhamento.png)
-
-| Etapa | Pronta quando |
-|---|---|
-| **1. Fundação** | Compila e testa em Linux, Windows e macOS; formato do cofre documentado |
-| **2. Cofre** | Interromper a gravação em qualquer ponto nunca perde um registro confirmado |
-| **3. Memória** | As cinco operações funcionam pelo terminal |
-| **4. IAs** | Claude Code e Codex leem e gravam a mesma memória |
-| **5. Cópias e sincronia** | Cofre restaurado em outro computador, a partir de cada destino |
-| **6. Busca por significado** | Melhora medida sobre a busca por palavras |
-| **7. Aplicativos** | A definir |
-
-### Metas a medir
-
-- **H19.** Abrir um cofre de 50 mil notas leva menos de 3 segundos, com Argon2id incluído.
-- **H20.** O núcleo aberto com 50 mil notas usa menos de 300 MB de memória.
-- **H21.** Gravar uma nota, com confirmação do disco, leva menos de 50 ms no percentil 95.
-
-São metas nossas, ainda sem medição.
+| **1. Foundation** | Builds and passes tests on Linux, Windows and macOS; format documented | Done |
+| **2. Vault** | Interrupting a write at any byte loses no confirmed record | Done |
+| **3. Memory** | The five operations work in the terminal | Done |
+| **4. AIs** | Claude Code and Codex read and write the same memory | Next |
+| **5. Copies and sync** | Vault restored on another computer, from each destination | |
+| **6. Search by meaning** | Measured gain over the word search | Measured, not built |
+| **7. Interface** | To be defined | |

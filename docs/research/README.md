@@ -1,9 +1,12 @@
-# Pesquisa
+# Research
 
-| Nº | Estudo | Tema | Data |
-|---|---|---|---|
-| 001 | [Mnemósine](001-mnemosine.md) | Tipos de memória e como representá-las e organizá-las | 2027-01-01 |
-| 002 | [Hypomnemata](002-hypomnemata.md) | Como as IAs podem salvar e usar memórias e dados com eficiência | 2027-01-01 |
-| 003 | [Hermes](003-hermes.md) | A comunicação mais eficiente entre IAs e sistemas: MCP, JSON, CLI, transportes | 2027-01-01 |
-| 004 | [Harpócrates](004-harpocrates.md) | Criptografia pós-quântica, híbrida e suas implementações | 2027-01-01 |
-| 005 | [Ariadne](005-ariadne.md) | Busca e reordenação (rerank) de memórias, recência, abstenção e vários idiomas | 2027-01-01 |
+| # | Study | Subject | Language | Date |
+|---|---|---|---|---|
+| 001 | [Mnemosyne](001-mnemosine.md) | Kinds of memory, and how to represent and organize them | Portuguese | 2027-01-01 |
+| 002 | [Hypomnemata](002-hypomnemata.md) | How AIs can save and use memories and data efficiently | Portuguese | 2027-01-01 |
+| 003 | [Hermes](003-hermes.md) | Efficient communication between AIs and systems: MCP, JSON, CLI, transports | Portuguese | 2027-01-01 |
+| 004 | [Harpocrates](004-harpocrates.md) | Post-quantum and hybrid cryptography, and its implementations | Portuguese | 2027-01-01 |
+| 005 | [Ariadne](005-ariadne.md) | Searching and reranking memories, recency, abstention and many languages | Portuguese | 2027-01-01 |
+| 006 | [Thesaurus](006-thesaurus.md) | Which database, and whether vectors fit | English | 2027-01-01 |
+
+Studies 001 to 005 are yet to be translated.
