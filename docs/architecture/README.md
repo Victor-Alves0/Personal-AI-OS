@@ -186,12 +186,13 @@ flowchart LR
 | Memory with a malicious instruction | Limited | Author always visible in `read` |
 | AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
-| Forgotten password | **No** | There is no back door |
+| Forgotten password | Yes, with the recovery key | Kept on paper by the person. Without it there is no back door |
+| Recovery key found by someone | **No** | With a copy of the vault, it opens everything. `paios recovery` makes another |
 | The AI provider | **No** | What an AI reads goes to whoever runs it |
 
 The last one deserves attention: **the vault is local, but the answer to a search goes to that AI's company.** Hence notes can be marked `private`. A program that reaches the channel without saying it is an AI counts as the person.
 
-**Keys.** The password protects a random vault key, and that key protects the data. Changing the password does not encrypt everything again. Whoever has an old copy and the old password can still open it. If the password leaked, the vault key must change too, which is still to be built.
+**Keys.** The password protects a random vault key, and that key protects the data. The recovery key protects the same vault key a second time: 192 random bits, so nobody can guess it, not even with a quantum computer. It only serves to set a new password, and `paios recovery --off` removes it. Changing the password does not encrypt everything again. Whoever has an old copy and the old password can still open it. If the password leaked, the vault key must change too, which is still to be built.
 
 **Not reviewed.** No independent specialist has examined this code.
 
@@ -210,9 +211,10 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D9 | Extensions as separate programs | Code loaded into the core | A faulty extension cannot reach the keys | Not expected |
 | D10 | Ciphers copied into the repository | Dependency, or our own | Reviewed code without a dependency | A safety notice upstream |
 | D12 | Password for private notes | PIN; permission only | An AI that runs commands passes for the person | Hardware keys or fingerprint |
+| D13 | Recovery key on paper | Nothing; recovery through us or by e-mail | There is no account and no server, and people forget passwords | Keys split among trusted people |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
-**Still open:** the recovery key to print when creating the vault, and the final name of the command.
+**Still open:** the final name of the command.
 
 ## 9. Extensions
 

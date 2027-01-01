@@ -6,12 +6,14 @@
 mod base64;
 mod copies;
 mod files;
+mod recovery;
 mod segment;
 
 pub use copies::{Copier, Report, Seen, prepare_copy, restore};
 
 use paios_core::json::{Json, object};
 use paios_crypto::{self as crypto, Key, PasswordCost, SALT};
+use recovery::Recovery;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -108,6 +110,7 @@ struct Header {
     salt: Vec<u8>,
     seal: [u8; SALT],
     sealed_key: Vec<u8>,
+    recovery: Option<Recovery>,
 }
 
 impl Header {
@@ -143,6 +146,8 @@ impl Header {
             salt: base64::decode(text("salt")?)?,
             seal: base64::decode(text("seal")?)?.try_into().ok()?,
             sealed_key: base64::decode(text("key")?)?,
+            // A damaged one must not stop the password from working.
+            recovery: j.get("recovery").and_then(Recovery::parse),
         })
     }
 
@@ -153,7 +158,13 @@ impl Header {
         let lock = crypto::password_key(password, &salt, cost)
             .ok_or_else(|| Error::Damaged("unusable password settings".into()))?;
         let sealed_key = crypto::seal(&lock, &seal, &Self::context(id, cost, revision), key.expose());
-        Ok(Header { id: id.into(), revision, cost, salt: salt.into(), seal, sealed_key })
+        Ok(Header { id: id.into(), revision, cost, salt: salt.into(), seal, sealed_key, recovery: None })
+    }
+
+    /// The same vault with a new password, newer than this one.
+    fn renew(&self, key: &Key, password: &[u8], cost: PasswordCost, random: Random) -> Result<Header> {
+        let new = Header::new(&self.id, self.revision + 1, key, password, cost, random)?;
+        Ok(Header { recovery: self.recovery.clone(), ..new })
     }
 
     fn open(&self, password: &[u8]) -> Result<Key> {
@@ -181,13 +192,15 @@ impl Header {
             all.push(("rev".into(), self.revision.into()));
         }
         all.extend([("cipher".into(), crypto::SEAL_ALGORITHM.into()), ("password".into(), password)]);
+        all.extend(self.recovery.as_ref().map(|r| ("recovery".into(), r.json())));
         let all = Json::Obj(all);
         Ok(files::replace(&root.join(HEADER), format!("{all}\n").as_bytes())?)
     }
 }
 
-/// Creates an empty vault. Refuses a folder that already has one.
-pub fn create(root: &Path, password: &[u8], cost: PasswordCost, random: Random) -> Result<()> {
+/// Creates an empty vault and returns its recovery key, to be written down.
+/// Refuses a folder that already has one.
+pub fn create(root: &Path, password: &[u8], cost: PasswordCost, random: Random) -> Result<String> {
     if root.join(HEADER).exists() {
         return Err(Error::Damaged("there is already a vault here".into()));
     }
@@ -199,17 +212,36 @@ pub fn create(root: &Path, password: &[u8], cost: PasswordCost, random: Random) 
     random(&mut id)?;
     random(&mut key)?;
     let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
-    let header = Header::new(&id, 0, &Key::new(key), password, cost, random);
+    let vault_key = Key::new(key);
     crypto::wipe(&mut key);
-    header?.write(root)
+    let (recovery, text) = Recovery::new(&id, &vault_key, random)?;
+    Header { recovery: Some(recovery), ..Header::new(&id, 0, &vault_key, password, cost, random)? }.write(root)?;
+    Ok(text)
 }
 
 /// Changes the password. The records stay as they are, so whoever has an old
 /// copy of the vault can still open that copy with the old password.
 pub fn change_password(root: &Path, old: &[u8], new: &[u8], cost: PasswordCost, random: Random) -> Result<()> {
     let header = Header::read(root)?;
-    let key = header.open(old)?;
-    Header::new(&header.id, header.revision + 1, &key, new, cost, random)?.write(root)
+    header.renew(&header.open(old)?, new, cost, random)?.write(root)
+}
+
+/// Sets a new password for whoever forgot the old one.
+pub fn recover(root: &Path, recovery_key: &str, new: &[u8], cost: PasswordCost, random: Random) -> Result<()> {
+    let header = Header::read(root)?;
+    let recovery = header.recovery.as_ref().ok_or_else(|| Error::Damaged("this vault has no recovery key".into()))?;
+    header.renew(&recovery.open(&header.id, recovery_key)?, new, cost, random)?.write(root)
+}
+
+/// Makes a new recovery key, and the one before stops working. Without `make`
+/// there is none left.
+pub fn change_recovery(root: &Path, password: &[u8], make: bool, random: Random) -> Result<Option<String>> {
+    let header = Header::read(root)?;
+    let key = header.open(password)?;
+    let new = if make { Some(Recovery::new(&header.id, &key, random)?) } else { None };
+    let (recovery, text) = new.unzip();
+    Header { recovery, ..header.renew(&key, password, header.cost, random)? }.write(root)?;
+    Ok(text)
 }
 
 /// The first line of a log file. The revision grows when what was forgotten is
@@ -228,18 +260,13 @@ fn header_line(id: &str, device: u64, number: u64, revision: u64) -> String {
     Json::Obj(all).to_string()
 }
 
-/// Opens the header. If the password was changed on another device, the new
-/// header is in one of the copies, and takes the place of the old one.
+/// Opens the header. If it was changed on another device, the new one is in one
+/// of the copies, and takes the place of ours if the password opens it.
 fn unlock(root: &Path, copies: &[PathBuf], password: &[u8]) -> Result<(Header, Key)> {
     let header = Header::read(root)?;
-    let wrong = match header.open(password) {
-        Ok(key) => return Ok((header, key)),
-        Err(Error::WrongPassword) => Error::WrongPassword,
-        Err(e) => return Err(e),
-    };
     for folder in copies {
-        let Ok(h) = Header::read(folder) else { continue };
-        if h.id == header.id
+        if let Ok(h) = Header::read(folder)
+            && h.id == header.id
             && h.revision > header.revision
             && let Ok(key) = h.open(password)
         {
@@ -247,7 +274,13 @@ fn unlock(root: &Path, copies: &[PathBuf], password: &[u8]) -> Result<(Header, K
             return Ok((h, key));
         }
     }
-    Err(wrong)
+    let key = header.open(password)?;
+    Ok((header, key))
+}
+
+/// Whether there is a recovery key. Needs no password.
+pub fn has_recovery(root: &Path) -> Result<bool> {
+    Ok(Header::read(root)?.recovery.is_some())
 }
 
 impl Vault {
@@ -273,7 +306,7 @@ impl Vault {
         let mut vault = Vault {
             root: root.into(),
             state,
-            id: header.id,
+            id: header.id.clone(),
             records_key: key.derive(b"records"),
             device: 0,
             seq: 0,
@@ -285,6 +318,9 @@ impl Vault {
         };
         let known = vault.known_device();
         let mut opened = Opened::default();
+        if header.recovery.as_ref().is_some_and(|r| !r.is_intact(&key)) {
+            opened.problems.push("the recovery key no longer works, make another with: paios recovery".into());
+        }
         let mut behind = false;
         let copier = Copier { device: known.map_or(0, |k| k.0), ..vault.copier() };
         for folder in copies {

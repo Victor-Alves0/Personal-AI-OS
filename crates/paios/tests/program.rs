@@ -313,3 +313,16 @@ fn two_computers_share_a_folder() {
     b.ok(&format!("copy {} --off", listed.split(": ").next().unwrap()), "");
     assert!(b.ok("sync", "").contains("no copies yet"));
 }
+
+#[test]
+fn a_forgotten_password() {
+    let h = Home::empty("recover");
+    let made = h.ok("init --memory 19", "correct horse\n");
+    let key = made.lines().find(|l| l.matches('-').count() == 7).unwrap().trim();
+    assert!(h.run(&["recover", "--memory", "19"], &format!("{}\nbattery staple\n", &key[1..])).2.contains("typing"));
+    h.ok("recover --memory 19", &format!("{key}\nbattery staple\n"));
+    h.ok("unlock", "battery staple\n");
+    assert_eq!(h.run(&["recovery"], "correct horse\n").2, "wrong password");
+    assert!(h.ok("recovery", "battery staple\n").contains("shown only now"));
+    assert!(h.run(&["recover"], &format!("{key}\nsome password\n")).2.contains("not for this vault"));
+}

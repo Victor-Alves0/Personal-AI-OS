@@ -1,7 +1,10 @@
 //! The promises of the vault, checked against power cuts, damage and copies.
 
 use paios_crypto::PasswordCost;
-use paios_vault::{Error, Opened, Report, Seen, Vault, change_password, create, prepare_copy, restore};
+use paios_vault::{
+    Error, Opened, Report, Seen, Vault, change_password, change_recovery, create, has_recovery, prepare_copy, recover,
+    restore,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -104,6 +107,7 @@ fn password_change_and_altered_header() {
     assert!(matches!(Vault::open(&p.vault(), &state, &[], b"password", random), Err(Error::WrongPassword)));
     assert_eq!(texts(&Vault::open(&p.vault(), &state, &[], b"new", random).unwrap().1), ["note"]);
     // No altered byte of the header opens the vault, nor brings it down.
+    change_recovery(&p.vault(), b"new", false, random).unwrap();
     let file = p.vault().join("vault.json");
     let good = fs::read(&file).unwrap();
     for i in 0..good.len() - 1 {
@@ -307,7 +311,7 @@ fn a_copy_restores_and_two_computers_meet() {
     let (a, _) = Vault::open(&p.vault(), &p.0.join("state"), &[], b"other one", random).unwrap();
     sync(&a, &cloud);
     let (b, _) = open_b();
-    assert!(sync(&b, &cloud).problems[0].contains("password was changed"));
+    assert!(sync(&b, &cloud).problems[0].contains("on another device"));
     drop(b);
     Vault::open(&root, &p.0.join("state-b"), &copies, b"other one", random).unwrap();
     assert!(Vault::open(&root, &p.0.join("state-b"), &copies, b"password", random).is_err());
@@ -370,4 +374,45 @@ fn a_bad_copy_never_harms_the_vault() {
     let other = Place::new("badcopy-other");
     assert!(run(&other.vault()).is_err());
     assert!(prepare_copy(&p.vault(), &other.vault()).is_err());
+}
+
+#[test]
+fn a_forgotten_password() {
+    let p = Place::new("recovery");
+    let root = p.0.join("another");
+    let paper = create(&root, b"password", PasswordCost::TEST, random).unwrap();
+    let open = |w: &[u8]| Vault::open(&root, &p.0.join("state"), &[], w, random);
+    open(b"password").unwrap().0.append(&rec("note")).unwrap();
+    let raw = fs::read_to_string(root.join("vault.json")).unwrap();
+    assert!(!raw.contains(&paper[..5]) && has_recovery(&root).unwrap());
+
+    // It survives a change of password, and sets a new one.
+    change_password(&root, b"password", b"forgotten", PasswordCost::TEST, random).unwrap();
+    recover(&root, &paper.to_lowercase(), b"new", PasswordCost::TEST, random).unwrap();
+    assert!(matches!(open(b"forgotten"), Err(Error::WrongPassword)));
+    assert_eq!(texts(&open(b"new").unwrap().1), ["note"]);
+    // That of another vault does not serve.
+    let other = create(&p.0.join("third"), b"x", PasswordCost::TEST, random).unwrap();
+    assert!(recover(&root, &other, b"mine", PasswordCost::TEST, random).is_err());
+
+    // A new one cancels the one before.
+    let newer = change_recovery(&root, b"new", true, random).unwrap().unwrap();
+    assert!(change_recovery(&root, b"bad", true, random).is_err());
+    assert!(recover(&root, &paper, b"mine", PasswordCost::TEST, random).is_err());
+    assert!(open(b"new").unwrap().1.problems.is_empty());
+
+    // Damage to it is noticed while the password still works.
+    let good = fs::read_to_string(root.join("vault.json")).unwrap();
+    let at = good.find("\"recovery\"").unwrap() + 25;
+    let mut bad = good.clone().into_bytes();
+    bad[at] = if bad[at] == b'A' { b'B' } else { b'A' };
+    fs::write(root.join("vault.json"), bad).unwrap();
+    assert!(open(b"new").unwrap().1.problems[0].contains("recovery key"));
+    fs::write(root.join("vault.json"), good).unwrap();
+    recover(&root, &newer, b"last", PasswordCost::TEST, random).unwrap();
+    open(b"last").unwrap();
+
+    change_recovery(&root, b"last", false, random).unwrap();
+    assert!(!has_recovery(&root).unwrap());
+    assert!(recover(&root, &newer, b"x", PasswordCost::TEST, random).is_err());
 }

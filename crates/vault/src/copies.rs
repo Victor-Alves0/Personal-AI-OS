@@ -174,11 +174,14 @@ impl Copier {
         let give = match Header::parse(&there) {
             Some(h) if h.id != self.id => return Err(Error::Damaged("there is another vault in this folder".into())),
             Some(h) if h.revision > mine.revision => {
-                r.problems.push("the password was changed on another device: unlock with the new one".into());
+                r.problems.push("the password or the recovery key was changed on another device: lock and unlock, with the new password".into());
                 false
             }
             Some(h) if h.revision == mine.revision => {
-                r.problems.push("the password was changed on two devices at once: change it again on one".into());
+                r.problems.push(
+                    "the password or the recovery key was changed on two devices at once: change it again on one"
+                        .into(),
+                );
                 false
             }
             _ => true,

@@ -18,7 +18,7 @@ Needs [Rust](https://rustup.rs) 1.91 or newer.
 ```sh
 cargo install --path crates/paios
 
-paios init                 # creates the vault and asks for a password
+paios init                 # asks for a password, and shows a recovery key
 paios unlock               # opens it; by default closes after 15 idle minutes
 
 paios remember "Ana is allergic to peanuts" --tag person
@@ -29,7 +29,9 @@ paios query --space money --sum amount --by category
 paios lock
 ```
 
-`paios help` lists everything. Nobody can recover a lost password.
+`paios help` lists everything.
+
+**Forgot the password?** `paios recover` sets a new one with the recovery key, which is shown only once: write it on paper. `paios recovery` makes another and cancels the one before. Without the password and without the key, nobody can open the vault.
 
 ## Connect your AIs
 
