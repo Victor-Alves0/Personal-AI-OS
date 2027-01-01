@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-struct Home(PathBuf);
+/// A computer, and where it finds the programs for remote copies.
+struct Home(PathBuf, Option<PathBuf>);
 
 impl Home {
     fn new(name: &str) -> Home {
@@ -18,7 +19,7 @@ impl Home {
         let p = std::env::temp_dir().join(format!("paios-e2e-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
-        Home(p)
+        Home(p, None)
     }
 
     /// Exit code, output and errors.
@@ -26,7 +27,8 @@ impl Home {
         let mut c = Command::new(env!("CARGO_BIN_EXE_paios"));
         c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_remove("PAIOS_VAULT");
         // Never the real AIs of whoever runs the tests.
-        c.env("PATH", self.0.join("bin"));
+        let path = [Some(self.0.join("bin")), self.1.clone()];
+        c.env("PATH", std::env::join_paths(path.iter().flatten()).unwrap());
         for v in ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"] {
             c.env(v, &self.0);
         }
@@ -435,4 +437,111 @@ fn going_back_in_time() {
     h.ok("config versions off", "");
     h.ok("sync", "");
     assert!(h.ok("versions", "").ends_with("none yet"));
+}
+
+/// Two computers that meet in a place outside them.
+fn meet_in(place: &str, tool: &std::path::Path, name: &str) {
+    let (mut a, mut b) = (Home::new(&format!("{name}-a")), Home::empty(&format!("{name}-b")));
+    (a.1, b.1) = (Some(tool.into()), Some(tool.into()));
+    a.unlock();
+    a.ok("remember Ana prefers tea", "");
+    let copied = a.ok(&format!("copy {place}"), "");
+    assert!(copied.contains("up to date"), "{copied}");
+    assert!(a.ok("versions", "").contains(" 20"));
+
+    assert!(b.ok(&format!("restore {place}"), "").contains("Last written on 20"));
+    assert!(b.unlock().starts_with("open, 1 memory"));
+    b.ok("remember Bruno prefers coffee", "");
+    assert!(b.ok("sync", "").contains("up to date"));
+    assert!(a.ok("sync", "").contains("up to date"));
+    let bruno = id(&a.ok("search Bruno", "")[..4]);
+    a.ok(&format!("forget {bruno}"), "");
+
+    // Closing sends, and a new password reaches the other one.
+    a.ok("lock", "");
+    a.ok("passwd --memory 19", "correct horse\nbattery staple\n");
+    a.ok("unlock", "battery staple\n");
+    a.ok("sync", "");
+    assert!(b.ok("sync", "").contains("on another device"));
+    assert!(b.ok("search Ana", "").contains("tea"));
+    assert!(b.ok("search Bruno", "").starts_with("nothing found"));
+    b.ok("lock", "");
+    b.ok("unlock", "battery staple\n");
+
+    // Nothing of this is readable outside.
+    assert!(a.run(&["copy", place, "--off"], "").0 == 0);
+    assert!(a.ok("copies", "").contains("no copies yet"));
+}
+
+fn find(tool: &str) -> Option<PathBuf> {
+    let name = if cfg!(windows) { format!("{tool}.exe") } else { tool.into() };
+    std::env::split_paths(&std::env::var_os("PATH")?).find(|d| d.join(&name).exists())
+}
+
+#[test]
+fn a_private_repository() {
+    let git = find("git").expect("git is needed for this test");
+    let base = Home::empty("git");
+    let run = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&base.0).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    run(&["init", "-q", "--bare", "bare"]);
+    let bare = base.0.join("bare");
+    let bare = bare.to_str().unwrap();
+    meet_in(&format!("git:{bare}"), &git, "git");
+    // One commit only: what was forgotten does not stay in the past.
+    assert_eq!(run(&["--git-dir", bare, "rev-list", "--count", "main"]).trim(), "1");
+    let author = run(&["--git-dir", bare, "log", "-1", "--format=%an %ae %cn %ce", "main"]);
+    assert_eq!(author.trim(), "paios paios paios paios");
+
+    // A repository with something else is never written over.
+    run(&["init", "-q", "-b", "main", "work"]);
+    std::fs::write(base.0.join("work").join("README.md"), "mine").unwrap();
+    run(&["-C", "work", "add", "."]);
+    run(&["-C", "work", "-c", "user.name=x", "-c", "user.email=x", "commit", "-q", "-m", "x"]);
+    let mut h = Home::new("git-other");
+    h.1 = Some(git);
+    let work = base.0.join("work");
+    let refused = h.run(&["copy", &format!("git:{}", work.display())], "");
+    assert!(refused.2.contains("has other things"), "{}", refused.2);
+    assert!(h.run(&["copy", "git:https://secret@example.com/x"], "").2.contains("password out"));
+}
+
+#[test]
+fn a_cloud_through_rclone() {
+    // Not in every computer. Here the cloud is a local folder.
+    let Some(rclone) = find("rclone") else { return };
+    let base = Home::empty("rclone");
+    std::fs::create_dir_all(base.0.join("drive")).unwrap();
+    std::fs::write(base.0.join("drive").join("photo.jpg"), "x").unwrap();
+    meet_in(&format!("rclone::local:{}", base.0.join("drive").display()), &rclone, "rclone");
+    assert_eq!(std::fs::read(base.0.join("drive").join("photo.jpg")).unwrap(), b"x");
+}
+
+/// A server that never answers must not hold the vault open.
+#[cfg(unix)]
+#[test]
+fn closing_does_not_wait_for_the_network() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Home::new("slow");
+    let tools = h.0.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let fake = tools.join("rclone");
+    let script = |text: &str| {
+        std::fs::write(&fake, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    h.1 = Some(tools.clone());
+    script("exit 0");
+    h.ok("copy rclone:slow:x", "");
+    script(&format!("echo x > '{}'; exec /bin/sleep 300", tools.join("began").display()));
+    h.unlock();
+    while !tools.join("began").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let began = std::time::Instant::now();
+    h.ok("lock", "");
+    assert!(began.elapsed().as_secs() < 25, "{:?}", began.elapsed());
 }

@@ -2,7 +2,7 @@
 
 One memory for all your AIs, encrypted, on your own computer.
 
-**Status:** Claude Code, Codex, Gemini, DeepSeek and any other AI that speaks MCP can share one memory, with encrypted copies and sync through any folder. The code has had no independent security review, so **do not keep your only copy of anything here**.
+**Status:** Claude Code, Codex, Gemini, DeepSeek and any other AI that speaks MCP can share one memory, with encrypted copies and sync through any folder, cloud or private GitHub repository. The code has had no independent security review, so **do not keep your only copy of anything here**.
 
 ## Principles
 
@@ -85,14 +85,18 @@ With `never` in both, the vault stays open until `paios lock` or until the compu
 
 ```sh
 paios copy ~/Dropbox/memory      # or a USB stick, a network disk, Google Drive, Syncthing...
+paios copy rclone:drive:memory   # straight to a cloud, without its program
+paios copy git:https://github.com/you/memory   # a new, private and empty repository
 paios copies                     # how each one is
 
-paios restore ~/Dropbox/memory   # on the other computer
+paios restore ~/Dropbox/memory   # on the other computer, with any of these
 ```
+
+The last two use programs you install once, and your accounts stay with them: [rclone](https://rclone.org) for Google Drive, Dropbox, OneDrive and dozens more (`rclone config` creates the name, here `drive`), and `git` for GitHub and others (`gh auth setup-git` signs in).
 
 The copies are encrypted and need the same password. They update by themselves while the vault is open, in both directions. Nobody can put a false vault in the place of yours: each one is signed by its owner, and `paios` warns you at once. On a new computer, compare the vault code that `paios restore` shows with the one you wrote down.
 
-Repeat `paios copy` for as many folders as you want: two are better than one, and one of them should usually be disconnected.
+Repeat `paios copy` for as many places as you want: two are better than one, and one of them should usually be disconnected.
 
 ## Going back
 

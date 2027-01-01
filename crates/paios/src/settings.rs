@@ -1,10 +1,11 @@
 //! Choices of this computer, kept outside the vault.
 
 use crate::args::duration;
+use crate::remote::Place;
 use crate::session::Limits;
 use paios_core::json::{Json, object};
 use paios_vault::Retention;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 const FILE: &str = "settings.json";
@@ -22,8 +23,8 @@ pub struct Settings {
     pub max: String,
     /// How many daily, weekly and monthly versions the copies keep.
     pub versions: String,
-    /// Folders that receive an encrypted copy.
-    pub copies: Vec<PathBuf>,
+    /// Places that receive an encrypted copy.
+    pub copies: Vec<Place>,
 }
 
 impl Settings {
@@ -36,15 +37,14 @@ impl Settings {
         };
         let get = |k: &str, default: &str| j.get(k).and_then(Json::str).unwrap_or(default).to_string();
         let copies = j.get("copies").and_then(Json::arr).unwrap_or(&[]);
-        let copies = copies.iter().filter_map(|c| c.str().map(PathBuf::from)).collect();
+        let copies = copies.iter().filter_map(|c| c.str().map(|c| Place(c.into()))).collect();
         Ok(Settings { idle: get("idle", "15m"), max: get("max", "8h"), versions: get("versions", "7/4/12"), copies })
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         self.limits()?;
         self.retention()?;
-        let copies = self.copies.iter().map(|c| c.to_str().map(Json::from)).collect::<Option<Vec<_>>>();
-        let copies = Json::Arr(copies.ok_or("the folder of a copy must have a valid UTF-8 name")?);
+        let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
         let j = object([
             ("idle", self.idle.as_str().into()),
             ("max", self.max.as_str().into()),

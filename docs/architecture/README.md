@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.5** · January 1, 2027 · Stages 1 to 5 built
+**Version 0.6** · January 1, 2027 · Stages 1 to 5 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -32,7 +32,7 @@ A single executable, `paios`, plays three roles:
 | `paios search` and others | One-off command | The task lasts | Built |
 | `paios mcp` | **Bridge** between an AI and the core | The AI is open | Built |
 | Local HTTP | For the person's own programs | The vault is open | Stage 7 |
-| `paios copy`, `paios sync` | Copies the vault to other folders | The vault is open | Built |
+| `paios copy`, `paios sync` | Copies the vault to folders, clouds and repositories | The vault is open | Built |
 
 Claude Code and Codex already know how to start a program by command, so there is no service to install.
 
@@ -132,7 +132,7 @@ The details are in [vault format](vault-format.md).
 
 ### Copies and sync
 
-`paios copy FOLDER` keeps an encrypted copy in a folder: a USB stick, a network disk, or a folder that Dropbox, Google Drive, Syncthing or another program already carries between computers. There is no server of ours. `paios restore FOLDER` brings the vault to another computer, and from then on both meet in that folder.
+`paios copy FOLDER` keeps an encrypted copy in a folder: a USB stick, a network disk, or a folder that Dropbox, Google Drive, Syncthing or another program already carries between computers. There is no server of ours. `paios restore` brings the vault to another computer, and from then on both meet in that folder.
 
 The folder is checked when the vault opens, 20 seconds after something is saved, every 10 minutes, and when it closes. Every file of every device is compared:
 
@@ -144,6 +144,20 @@ The folder is checked when the vault opens, 20 seconds after something is saved,
 | Both changed in ways that do not fit | **Neither is touched**, and the person is told |
 | The folder is not there | Reported, and never created again by mistake |
 | The password was changed on another device | The new password opens here too, and replaces the old one |
+
+**Without a folder that something else carries**, two optional programs do it. Each place has a mirror on this computer, which is made equal to what is outside, compared as in the table above, and sent.
+
+| | `rclone:REMOTE:PATH` | `git:ADDRESS` |
+|---|---|---|
+| For | Google Drive, Dropbox, OneDrive, S3, WebDAV, SFTP and others | A private repository, on GitHub or elsewhere |
+| When | At opening, every 10 minutes, and when closing if something changed | At opening, once a day, and when closing if something changed |
+| What is sent | Only the files that changed, and nothing else there is touched | The same, as a single commit that replaces the one before |
+
+- The accounts stay with those programs, and an address with a password in it is refused.
+- A repository that anybody can read is refused, and so is one with other things in it. The check for public ones works for GitHub and any other `https` address.
+- There is one commit because a history would keep what was forgotten. GitHub may still hold replaced commits for a while, out of sight and encrypted. Versions are in the copy itself.
+- Two computers sending at once do not undo each other in a repository: the second is refused, and tries again. In a cloud each computer only writes its own files, except when erasing or changing the password.
+- Closing waits 30 seconds at most for the network. What was not sent goes at the next opening, and after 7 days without success the person is told.
 
 - **Nothing from a copy is trusted before it decrypts** with the vault's key. A cloud that is broken into can delete or damage its copy, not the vault.
 - A file counts as copied only after being read back equal to the vault's.
@@ -238,7 +252,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D4 | Own append-only log | SQLite and others | Encrypted, mergeable, no dependency; faster search in [study 006](../research/006-thesaurus.md) | Hundreds of thousands of records |
 | D5 | Files per device | A single file | Sync without disputes | Not expected |
 | D6 | Index only in memory | Index on disk | Safer, never out of date | Opening takes over 3 seconds. **At 50,000 notes it takes 2.8** |
-| D7 | Copies through folders | Integration with each cloud | Works with any cloud, disk or server | People cannot sync folders |
+| D7 | Copies through folders, and optionally through `rclone` and `git` | Integration with each cloud | Works with any cloud, disk or server, and the accounts are never ours to keep | People cannot install those programs |
 | D8 | Password path only symmetric; signatures hybrid | Hybrid everywhere | Symmetric already resists the known quantum attack | Not expected |
 | D9 | Extensions as separate programs | Code loaded into the core | A faulty extension cannot reach the keys | Not expected |
 | D10 | Ciphers copied into the repository | Dependency, or our own | Reviewed code without a dependency | A safety notice upstream |
@@ -255,7 +269,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | Extension | Enters through | Requires |
 |---|---|---|
 | New AI or program | MCP; later HTTP | `paios connect` |
-| New place for copies | `paios copy` | A folder |
+| New place for copies | `paios copy` | A folder, or a kind of address in `remote.rs` |
 | Search by meaning | New index in `core` | Optional local model |
 | Writing with the vault closed | Inbox | Hybrid public key |
 | Attachments | New folder in the vault | Encryption in blocks |
