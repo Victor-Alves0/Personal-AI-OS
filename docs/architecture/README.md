@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.4** · January 1, 2027 · Stages 1 to 5 built
+**Version 0.5** · January 1, 2027 · Stages 1 to 5 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -108,7 +108,7 @@ The bridge speaks the current version of MCP (2026-07-28) and the four before it
 
 ```text
 vault/
-├── vault.json              password settings and protected key
+├── vault.json              password settings and protected key, signed
 └── log/
     ├── <device-a>/
     │   ├── 000001.jsonl    finished
@@ -128,7 +128,7 @@ The details are in [vault format](vault-format.md).
 
 **Simultaneous edits.** If two devices change the same memory while apart, both versions are kept and the conflict is shown.
 
-**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Three limits: each device erases only its own files, when it next opens, and the copies follow; old copies keep the memory until replaced; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
+**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Four limits: each device erases only its own files, when it next opens, and the copies follow; the earlier versions in the copies keep the memory until they expire, unless it is forgotten with `--everywhere`; copies that are not connected keep it until they are; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
 
 ### Copies and sync
 
@@ -149,6 +149,37 @@ The folder is checked when the vault opens, 20 seconds after something is saved,
 - A file counts as copied only after being read back equal to the vault's.
 - If this computer went back in time, as when a disk image is restored, it notices in the copy and continues as a new device.
 - **A single synced folder is not a backup against everything.** Someone with access to an open vault can forget notes, and that reaches the copies. Keep also one that is usually disconnected.
+
+### Versions
+
+Two ways back, for two kinds of mistake:
+
+| Mistake | Way back | Where it is |
+|---|---|---|
+| A note was changed for the worse | `paios history`, `paios revert ID N` | In the vault, which never edits in place |
+| A note was forgotten, or much went wrong at once | `--at DATE` in `search`, `read`, `query`, `revert` and `restore` | In each copy |
+
+- **A version is a list, not a copy.** The files only grow, so an earlier state is how far each one went. It takes a few kilobytes, signed by the owner.
+- Only files rewritten by `forget` take space: the one before is set aside while a version needs it.
+- The first update of each day makes one. 7 days, 4 weeks and 12 months are kept, and `paios config versions` changes that.
+- `forget --everywhere` rewrites also the files set aside, in every copy, as soon as each is reachable.
+- An AI cannot use versions through the bridge, and private notes still ask for the password.
+- `restore --at` does not connect the vault to that folder, or it would receive at once everything written since.
+
+They protect from mistakes, not from whoever can delete the files of the copy.
+
+### Whose vault it is
+
+Encryption alone does not stop somebody from **putting another vault in the place of the person's**, in the cloud or on the computer, and waiting for them to write in it. So the vault is signed by its owner.
+
+- **The signature belongs to the person, not to a computer.** The signing keys come from the vault key, so they are in every computer where the vault is open, and nowhere else.
+- **It is hybrid:** Ed25519 and ML-DSA-65 together. A forger would have to break both.
+- **Each computer remembers the owner.** Another vault in the same folder is refused before the password is asked for, and a copy that became somebody else's is never written to nor read.
+- **The warning comes at once**, along with the next answer, to the person or to whichever AI is talking to them. It is checked with every pass over the copies, so within 10 minutes at most.
+- **A new computer does not know the owner yet.** That is what the vault code is for: 16 letters, written down next to the recovery key, which `paios restore` shows before the password is typed.
+- **Each device signs how far it wrote.** `paios restore` says when a copy is from, and opening says when notes of another device have not arrived yet.
+
+If the vault was changed on purpose, `paios trust` accepts the new one with its password. The limits: whoever has the vault key, by password or recovery key, signs as the owner; and somebody who controls the only copy can hand a new computer an old version of it, which only the date gives away.
 
 ## 6. Components
 
@@ -180,7 +211,8 @@ flowchart LR
 | Stolen computer or USB stick, vault closed | Yes | All encrypted; depends on a **strong password** |
 | Broken into or curious cloud | Yes | Only receives encrypted files |
 | Copy altered by others | Detected | Authenticated encryption and linked lines |
-| Copy replaced by an older one | In part | It is filled again from the vault; each device remembers how far its own log went |
+| Copy replaced by an older one | In part | It is filled again from the vault. A new computer sees only its date |
+| False vault in the place of the real one | Detected | Signature of the owner, remembered by each computer; the vault code on a new one |
 | Web page trying to reach the local port | Yes | Requires the secret |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read` |
@@ -207,11 +239,13 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D5 | Files per device | A single file | Sync without disputes | Not expected |
 | D6 | Index only in memory | Index on disk | Safer, never out of date | Opening takes over 3 seconds. **At 50,000 notes it takes 2.8** |
 | D7 | Copies through folders | Integration with each cloud | Works with any cloud, disk or server | People cannot sync folders |
-| D8 | Password path only symmetric | Hybrid everywhere | Already resists the known quantum attack | A public key appears: then always hybrid |
+| D8 | Password path only symmetric; signatures hybrid | Hybrid everywhere | Symmetric already resists the known quantum attack | Not expected |
 | D9 | Extensions as separate programs | Code loaded into the core | A faulty extension cannot reach the keys | Not expected |
 | D10 | Ciphers copied into the repository | Dependency, or our own | Reviewed code without a dependency | A safety notice upstream |
 | D12 | Password for private notes | PIN; permission only | An AI that runs commands passes for the person | Hardware keys or fingerprint |
 | D13 | Recovery key on paper | Nothing; recovery through us or by e-mail | There is no account and no server, and people forget passwords | Keys split among trusted people |
+| D15 | Versions as signed lists in the copies | Whole copies by date; versions in the vault | Almost no space, and a small vault | Notes are edited so much that the log grows too large |
+| D14 | One signature of the owner, derived from the vault key | One key per computer; no signature | Nothing more to store or lose, and every computer is the same person | People share a vault |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.

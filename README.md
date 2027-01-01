@@ -90,7 +90,27 @@ paios copies                     # how each one is
 paios restore ~/Dropbox/memory   # on the other computer
 ```
 
-The copies are encrypted and need the same password. They update by themselves while the vault is open, in both directions. Repeat `paios copy` for as many folders as you want: two are better than one, and one of them should usually be disconnected.
+The copies are encrypted and need the same password. They update by themselves while the vault is open, in both directions. Nobody can put a false vault in the place of yours: each one is signed by its owner, and `paios` warns you at once. On a new computer, compare the vault code that `paios restore` shows with the one you wrote down.
+
+Repeat `paios copy` for as many folders as you want: two are better than one, and one of them should usually be disconnected.
+
+## Going back
+
+Every edit is kept. And each copy keeps how the vault was on earlier days: 7 days, 4 weeks and 12 months, unless you change it.
+
+```sh
+paios history ID                     # the versions of a note
+paios revert ID 1                    # take it back to the first
+
+paios versions                       # the days kept in the copies
+paios search "peanuts" --at 2027-01-15
+paios revert ID --at 2027-01-15      # brings back even what was forgotten
+
+paios forget ID --everywhere         # out of the versions too
+paios config versions 7/4/12         # days/weeks/months, or off
+```
+
+A forgotten note stays in the earlier versions until they expire, up to a year. For what must really go, such as a password saved by mistake, use `--everywhere`.
 
 ## Measured
 
@@ -103,8 +123,10 @@ The copies are encrypted and need the same password. They update by themselves w
 | Open the vault | 2.8 s, of which 0.8 s protect the password |
 | First copy of everything | 1.9 s |
 | Checking an up-to-date copy | 32 ms |
+| One more daily version | 8 KB, plus the files rewritten by `forget` |
+| Searching an earlier version | 1.4 s |
 | Memory while open | 241 MB |
-| Program size | under 1 MB |
+| Program size | 1.6 MB |
 
 How, and compared to what: [study 006](docs/research/006-thesaurus.md).
 

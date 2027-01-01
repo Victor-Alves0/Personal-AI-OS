@@ -7,8 +7,9 @@ use paios_core::event::{self, Event};
 use paios_core::json::{Json, object};
 use paios_core::query::{Condition, Query, plain};
 use paios_core::store::{Doc, Plan};
-use paios_core::{Access, Body, Draft, Filter, Id, Store, Strength, VersionId, text, time};
+use paios_core::{Access, Body, Draft, Filter, Id, Note, Store, Strength, VersionId, text, time};
 use paios_vault::{Random, Record, Vault};
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,32 +44,12 @@ impl Service {
     ) -> Result<Service, paios_vault::Error> {
         let (vault, opened) = Vault::open(root, state, copies, password, random)?;
         let mut problems = opened.problems;
-        let mut events = Vec::with_capacity(opened.records.len());
-        let mut mine = Vec::new();
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        let size = opened.records.len().div_ceil(workers).max(500);
-        let decoded: Vec<_> = std::thread::scope(|scope| {
-            let decode = |r: &Record| {
-                Event::decode(std::str::from_utf8(&r.data).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-            };
-            let pieces: Vec<_> = opened
-                .records
-                .chunks(size)
-                .map(|some| scope.spawn(move || some.iter().map(decode).collect::<Vec<_>>()))
-                .collect();
-            pieces.into_iter().flat_map(|p| p.join().expect("decoding does not panic")).collect()
-        });
-        for (r, event) in opened.records.into_iter().zip(decoded) {
-            match event {
-                Ok(e) => {
-                    if let (true, Body::Put { id, .. }) = (r.device == vault.device(), &e.body) {
-                        mine.push(*id);
-                    }
-                    events.push((VersionId { device: r.device, seq: r.seq }, e));
-                }
-                Err(e) => problems.push(format!("record {:016x}-{}: {e}", r.device, r.seq)),
-            }
-        }
+        let events = decode(opened.records, &mut problems);
+        let wrote = |(v, e): &(VersionId, Event)| match e.body {
+            Body::Put { id, .. } if v.device == vault.device() => Some(id),
+            _ => None,
+        };
+        let mine: Vec<Id> = events.iter().filter_map(wrote).collect();
         let mut store = Store::default();
         store.load(events);
         let erase = mine.iter().any(|id| store.is_forgotten(id));
@@ -114,6 +95,12 @@ impl Service {
     /// Leaves everything in order on disk, before closing.
     pub fn finish(&mut self) {
         self.erase_forgotten();
+        let _ = self.seal();
+    }
+
+    /// Signs how far this device has written, for whoever reads the copies.
+    pub fn seal(&mut self) -> Result<(), String> {
+        self.vault.seal(now()).map_err(|e| e.to_string())
     }
 
     pub fn copier(&self) -> paios_vault::Copier {
@@ -145,6 +132,8 @@ impl Service {
             "read" => self.read(access, request),
             "query" => self.query(access, request),
             "forget" => self.forget(access, request),
+            "history" => self.history(access, request),
+            "revert" => self.revert(access, request),
             "import" => self.import(access, request),
             "export" => self.export(access, request),
             "status" => Ok(self.status()),
@@ -184,10 +173,103 @@ impl Service {
 
     fn forget(&mut self, access: &Access, r: &Json) -> Answer {
         let id = need(r, "id")?;
-        let e = self.store.plan_forget(access, id, now()).map_err(|e| e.to_string())?;
+        let everywhere = r.get("everywhere").and_then(Json::bool).unwrap_or(false);
+        let e = self.store.plan_forget(access, id, everywhere, now()).map_err(|e| e.to_string())?;
         self.write(vec![e])?;
         self.erase = true;
-        Ok("forgotten".into())
+        Ok(if everywhere {
+            "forgotten, also in the versions of each copy when it is next updated"
+        } else {
+            "forgotten"
+        }
+        .into())
+    }
+
+    pub fn erased(&self) -> HashSet<Id> {
+        self.store.erased().clone()
+    }
+
+    /// Every version of a note that this access may see, oldest first.
+    fn all_versions(&self, access: &Access, id: &str) -> Result<(Id, Vec<Event>), String> {
+        let id = self.store.resolve(access, id).map_err(|e| e.to_string())?;
+        let records = self.vault.records().map_err(|e| e.to_string())?;
+        let mut all = decode(records, &mut Vec::new());
+        all.retain(|(_, e)| matches!(&e.body, Body::Put { id: i, note, .. } if *i == id && access.sees(note)));
+        all.sort_by_key(|(v, e)| (e.clock, *v));
+        Ok((id, all.into_iter().map(|(_, e)| e).collect()))
+    }
+
+    fn history(&mut self, access: &Access, r: &Json) -> Answer {
+        let (_, all) = self.all_versions(access, need(r, "id")?)?;
+        let mut out = String::new();
+        for (i, e) in all.iter().enumerate() {
+            let Body::Put { note, .. } = &e.body else { continue };
+            match number(r, "version")? {
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "{} by {}: {}",
+                        i + 1,
+                        e.by,
+                        line(e.at, note, text::cut(&note.text, EXCERPT), true)
+                    );
+                }
+                Some(n) if n == i + 1 => return Ok(note.text.clone() + &data(note)),
+                Some(_) => {}
+            }
+        }
+        out.pop();
+        if out.is_empty() { Err("there is no such version".into()) } else { Ok(out) }
+    }
+
+    /// Writes a note again as it was. The versions in between stay in its history.
+    fn revert(&mut self, access: &Access, r: &Json) -> Answer {
+        let (id, mut all) = self.all_versions(access, need(r, "id")?)?;
+        let n = number(r, "version")?.ok_or("missing version")?;
+        if n == 0 || n > all.len() {
+            return Err(format!("it has {} versions, see: paios history", all.len()));
+        }
+        let Body::Put { note, .. } = all.swap_remove(n - 1).body else { unreachable!("only versions are listed") };
+        self.bring(access, id, note)
+    }
+
+    fn bring(&mut self, access: &Access, id: Id, note: Note) -> Answer {
+        let replaces = self.store.contains(&id).then(|| id.text());
+        if let Some(id) = &replaces {
+            let heads = self.store.read(access, id).map_err(|e| e.to_string())?;
+            if heads.len() == 1 && heads[0].note == note {
+                return Ok("it is already like that".into());
+            }
+        }
+        let plan = self.store.plan(access, Draft { note, replaces }, self.fresh()?, now());
+        match plan.map_err(|e| e.to_string())? {
+            Plan::Exists(id) => Ok(format!("already saved {}", self.store.short(&id))),
+            Plan::Write(e) => {
+                let Body::Put { id, .. } = e.body else { unreachable!("a draft is always a put") };
+                self.write(vec![e])?;
+                Ok(format!("brought back {}", self.store.short(&id)))
+            }
+        }
+    }
+
+    /// Answers about the memory as it was in these records.
+    pub fn answer_past(&mut self, access: &Access, r: &Json, records: Vec<Record>) -> Answer {
+        let mut past = Store::default();
+        past.load(decode(records, &mut Vec::new()));
+        match r.get("op").and_then(Json::str) {
+            Some("revert") => {
+                let found = past.read(access, need(r, "id")?).map_err(|e| e.to_string())?;
+                let d = found.last().expect("a memory has at least one version");
+                self.bring(access, d.id, d.note.clone())
+            }
+            Some("search" | "read" | "query") => {
+                std::mem::swap(&mut self.store, &mut past);
+                let answer = self.answer(access, r);
+                std::mem::swap(&mut self.store, &mut past);
+                answer
+            }
+            _ => Err("only search, read, query and revert take --at".into()),
+        }
     }
 
     fn search(&mut self, access: &Access, r: &Json) -> Answer {
@@ -200,7 +282,7 @@ impl Service {
             return Ok(self.nothing(access));
         }
         let rows: Vec<(Id, String)> =
-            found.iter().map(|f| (f.doc.id, line(f.doc, f.excerpt, filter.space.is_none()))).collect();
+            found.iter().map(|f| (f.doc.id, line(f.doc.at, &f.doc.note, f.excerpt, filter.space.is_none()))).collect();
         let mut out = String::from(if strength == Strength::Weak { "weak matches\n" } else { "" });
         for (id, row) in rows {
             let _ = writeln!(out, "{} {row}", self.store.short(&id));
@@ -241,7 +323,7 @@ impl Service {
                     let _ = write!(out, " until={}", time::date(u));
                 }
                 out.push_str(if n.private { " private" } else { "" });
-                out.push_str(&data(d));
+                out.push_str(&data(n));
                 out.push('\n');
                 let start = n.text.ceil_char_boundary(from.min(n.text.len()));
                 let piece = text::cut(&n.text[start..], left);
@@ -287,7 +369,8 @@ impl Service {
             all.sort_by_key(|d| std::cmp::Reverse(d.at));
             for d in all.iter().take(limit) {
                 let n = text::cut(&d.note.text, EXCERPT);
-                let _ = writeln!(out, "{} {}", self.store.short(&d.id), line(d, n, q.filter.space.is_none()));
+                let _ =
+                    writeln!(out, "{} {}", self.store.short(&d.id), line(d.at, &d.note, n, q.filter.space.is_none()));
             }
             if all.len() > limit {
                 let _ = writeln!(out, "[{} more]", all.len() - limit);
@@ -356,26 +439,54 @@ impl Service {
     }
 }
 
-/// Date, space and text of a result, in one line.
-fn line(d: &Doc, excerpt: &str, show_space: bool) -> String {
-    let mut out = time::date(d.at);
-    if show_space && !d.note.space.is_empty() {
-        let _ = write!(out, " {}:", d.note.space);
+/// Turns records into events, on every processor.
+fn decode(records: Vec<Record>, problems: &mut Vec<String>) -> Vec<(VersionId, Event)> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let size = records.len().div_ceil(workers).max(500);
+    let decoded: Vec<_> = std::thread::scope(|scope| {
+        let decode = |r: &Record| {
+            Event::decode(std::str::from_utf8(&r.data).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        };
+        let pieces: Vec<_> =
+            records.chunks(size).map(|some| scope.spawn(move || some.iter().map(decode).collect::<Vec<_>>())).collect();
+        pieces.into_iter().flat_map(|p| p.join().expect("decoding does not panic")).collect()
+    });
+    let mut events = Vec::with_capacity(records.len());
+    for (r, event) in records.into_iter().zip(decoded) {
+        match event {
+            Ok(e) => events.push((VersionId { device: r.device, seq: r.seq }, e)),
+            Err(e) => problems.push(format!("record {:016x}-{}: {e}", r.device, r.seq)),
+        }
     }
-    out.push_str(&data(d));
+    events
+}
+
+/// Whether a record is a version of one of these notes.
+pub fn is_of(data: &[u8], ids: &HashSet<Id>) -> bool {
+    let event = std::str::from_utf8(data).ok().and_then(|s| Event::decode(s).ok());
+    matches!(event, Some(Event { body: Body::Put { id, .. }, .. }) if ids.contains(&id))
+}
+
+/// Date, space and text of a result, in one line.
+fn line(at: u64, note: &Note, excerpt: &str, show_space: bool) -> String {
+    let mut out = time::date(at);
+    if show_space && !note.space.is_empty() {
+        let _ = write!(out, " {}:", note.space);
+    }
+    out.push_str(&data(note));
     for (i, word) in excerpt.split_whitespace().enumerate() {
         out.push_str(if i == 0 && out.ends_with(' ') { "" } else { " " });
         out.push_str(word);
     }
     // Tells whether reading the whole note is worth it, and what it costs.
-    if excerpt.len() < d.note.text.trim().len() {
-        let _ = write!(out, " [{} bytes]", d.note.text.len());
+    if excerpt.len() < note.text.trim().len() {
+        let _ = write!(out, " [{} bytes]", note.text.len());
     }
     out
 }
 
-fn data(d: &Doc) -> String {
-    d.note.data.iter().map(|(k, v)| format!(" {k}={}", plain(v))).collect()
+fn data(note: &Note) -> String {
+    note.data.iter().map(|(k, v)| format!(" {k}={}", plain(v))).collect()
 }
 
 fn need<'a>(r: &'a Json, k: &str) -> Result<&'a str, String> {

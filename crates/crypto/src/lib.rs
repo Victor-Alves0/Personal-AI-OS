@@ -7,6 +7,8 @@
 #[rustfmt::skip]
 mod vendor;
 
+pub mod owner;
+
 pub const KEY: usize = 32;
 pub const SALT: usize = 24;
 pub const TAG: usize = 16;

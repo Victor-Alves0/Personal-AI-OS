@@ -2,13 +2,13 @@
 //! is ending it, so no key can be left behind.
 
 use crate::clients::{Clients, OPERATIONS};
-use crate::service::{Service, envelope};
+use crate::service::{Service, envelope, is_of};
 use crate::settings::{NEVER, Settings};
-use paios_core::Access;
 use paios_core::json::{Json, object};
+use paios_core::{Access, Id};
 use paios_platform::channel::{self, Connection, Listener};
-use paios_vault::{Copier, Seen};
-use std::collections::HashMap;
+use paios_vault::{Copier, Error, Retention, Rules, Seen};
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,6 +50,8 @@ struct Session {
     copying: Mutex<Copying>,
     /// Something was written and is not in the copies yet.
     changed: (Mutex<bool>, Condvar),
+    /// What the person must know, and goes along with the next answer.
+    alerts: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -57,6 +59,11 @@ struct Copying {
     seen: HashMap<PathBuf, Seen>,
     /// How the last pass went, for each folder.
     last: Vec<(PathBuf, Result<u64, String>)>,
+    /// Said once, until it is solved.
+    told: HashSet<String>,
+    /// Notes that must leave the versions too. Kept here because, when the
+    /// vault closes, the last pass happens without the service.
+    erased: HashSet<Id>,
 }
 
 /// Waits this long after a note, to copy several at once.
@@ -81,6 +88,7 @@ impl Session {
         let service = guard(&self.service).take();
         if let Some(mut s) = service {
             s.finish();
+            guard(&self.copying).erased = s.erased();
             // Still holding the vault, so that nobody opens it meanwhile.
             self.copy();
             drop(s);
@@ -95,7 +103,17 @@ impl Session {
     fn copy(&self) -> String {
         let mut state = guard(&self.copying);
         *guard(&self.changed.0) = false;
-        let folders = Settings::load(&self.dir).map(|s| s.copies).unwrap_or_default();
+        // At the end the vault was already taken away, and sealed.
+        let sealed = guard(&self.service).as_mut().map_or(Ok(()), Service::seal);
+        let mut found = HashSet::new();
+        found.extend(sealed.and_then(|()| self.copier.check().map_err(|e| e.to_string())).err());
+        let settings = Settings::load(&self.dir);
+        let retention = settings.as_ref().ok().and_then(|s| s.retention().ok()).unwrap_or(Retention::DEFAULT);
+        let folders = settings.map(|s| s.copies).unwrap_or_default();
+        if let Some(s) = guard(&self.service).as_ref() {
+            state.erased = s.erased();
+        }
+        let erased = state.erased.clone();
         let mut last = Vec::new();
         for folder in folders {
             let seen = state.seen.entry(folder.clone()).or_default();
@@ -104,18 +122,33 @@ impl Session {
                 let _quiet = guard(&self.service);
                 std::fs::read(p)
             };
-            let result = match self.copier.run(&folder, false, seen, &read) {
+            let rules = Rules {
+                read: &read,
+                erased: &|data| is_of(data, &erased),
+                erasures: erased.len() as u64,
+                retention,
+                now: now(),
+            };
+            let result = match self.copier.run(&folder, false, seen, &rules) {
                 Ok(r) => {
                     if let (false, Some(s)) = (r.received.is_empty(), guard(&self.service).as_mut()) {
                         s.receive(r.received);
                     }
+                    found.extend(r.problems.iter().map(|p| format!("copy in {}: {p}", folder.display())));
                     if r.problems.is_empty() { Ok(now()) } else { Err(r.problems.join("; ")) }
                 }
-                Err(e) => Err(e.to_string()),
+                // A disk left at home is not news.
+                Err(Error::Away) => Err(Error::Away.to_string()),
+                Err(e) => {
+                    found.insert(format!("copy in {}: {e}", folder.display()));
+                    Err(e.to_string())
+                }
             };
             last.push((folder, result));
         }
         state.last = last;
+        guard(&self.alerts).extend(found.difference(&state.told).cloned());
+        state.told = found;
         drop(state);
         self.copies()
     }
@@ -143,6 +176,30 @@ impl Session {
                 std::thread::sleep(SETTLE);
             }
         }
+    }
+
+    /// Adds what the person must know to an answer. An AI passes it on.
+    fn with_alerts(&self, answer: String) -> String {
+        let alerts = std::mem::take(&mut *guard(&self.alerts));
+        alerts.iter().fold(answer, |all, a| format!("{all}\n\nwarning for the person: {a}"))
+    }
+
+    /// The memory as it was on a day, from whichever copy has the nearest
+    /// version, never a later one.
+    fn past(&self, access: &Access, r: &Json, day: &str) -> Result<String, String> {
+        let day = paios_core::time::parse(day).map(paios_core::time::date).ok_or("bad date, use YYYY-MM-DD")?;
+        let folders = Settings::load(&self.dir)?.copies;
+        let all =
+            folders.iter().flat_map(|f| paios_vault::versions(f).unwrap_or_default().into_iter().map(move |d| (d, f)));
+        let best = all.filter(|(d, _)| *d <= day).max_by(|a, b| a.0.cmp(&b.0));
+        let (found, folder) = best.ok_or_else(|| format!("no version from {day} or before, see: paios versions"))?;
+        let (records, problems) = self.copier.past(folder, &found).map_err(|e| e.to_string())?;
+        let answer = guard(&self.service).as_mut().ok_or("locked")?.answer_past(access, r, records)?;
+        if r.get("op").and_then(Json::str) == Some("revert") {
+            return Ok(answer);
+        }
+        let warnings: String = problems.iter().map(|p| format!("\nwarning: {p}")).collect();
+        Ok(format!("as it was on {found}:\n{answer}{warnings}"))
     }
 
     fn check(&self, password: &str) -> Result<(), String> {
@@ -222,14 +279,21 @@ impl Session {
                             *guard(&self.used) = Moment::now();
                         }
                         let a = self.access(&access, is_client, &r).and_then(|access| {
+                            if let (false, Some(day)) = (is_client, r.get("at").and_then(Json::str)) {
+                                return self.past(&access, &r, day);
+                            }
                             let mut service = guard(&self.service);
                             service.as_mut().ok_or("locked")?.answer(&access, &r)
                         });
-                        if a.is_ok() && matches!(op, Some("remember" | "forget" | "import")) {
+                        if a.is_ok() && matches!(op, Some("remember" | "forget" | "import" | "revert")) {
                             *guard(&self.changed.0) = true;
                             self.changed.1.notify_one();
                         }
-                        if op == Some("status") { a.map(|a| format!("open, {a}\n{}", self.times())) } else { a }
+                        match op {
+                            Some("status") => a.map(|a| self.with_alerts(format!("open, {a}\n{}", self.times()))),
+                            Some("remember" | "search" | "read" | "query" | "forget") => a.map(|a| self.with_alerts(a)),
+                            _ => a,
+                        }
                     }
                 },
             };
@@ -305,6 +369,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         copier,
         copying: Mutex::default(),
         changed: Default::default(),
+        alerts: Mutex::default(),
     });
     let timer = session.clone();
     std::thread::spawn(move || {

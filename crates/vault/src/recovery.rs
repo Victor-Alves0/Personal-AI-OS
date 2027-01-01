@@ -7,15 +7,13 @@ use paios_crypto::{self as crypto, Key, SALT};
 
 const SECRET: usize = 24;
 /// The same letters as the identifiers: none that look like another.
-const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+pub const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /// How it is kept in the header.
 #[derive(Clone, PartialEq)]
 pub struct Recovery {
     seal: [u8; SALT],
     sealed_key: Vec<u8>,
-    /// Proves, to whoever opened with the password, that it still works.
-    check: Vec<u8>,
 }
 
 fn sum(secret: &[u8]) -> u8 {
@@ -73,20 +71,7 @@ impl Recovery {
         let sealed_key = crypto::seal(&lock(&secret), &seal, &context(id), key.expose());
         let text = write(&secret);
         crypto::wipe(&mut secret);
-        let mut r = Recovery { seal, sealed_key, check: Vec::new() };
-        r.check = r.proof(key);
-        Ok((r, text))
-    }
-
-    fn proof(&self, key: &Key) -> Vec<u8> {
-        let mut out = vec![0; 16];
-        let data = [&self.seal[..], &self.sealed_key].concat();
-        crypto::blake2b(key.derive(b"recovery check").expose(), &data, &mut out);
-        out
-    }
-
-    pub fn is_intact(&self, key: &Key) -> bool {
-        self.proof(key) == self.check
+        Ok((Recovery { seal, sealed_key }, text))
     }
 
     pub fn open(&self, id: &str, text: &str) -> Result<Key> {
@@ -101,16 +86,12 @@ impl Recovery {
     }
 
     pub fn json(&self) -> Json {
-        object([
-            ("seal", base64::encode(&self.seal).into()),
-            ("key", base64::encode(&self.sealed_key).into()),
-            ("check", base64::encode(&self.check).into()),
-        ])
+        object([("seal", base64::encode(&self.seal).into()), ("key", base64::encode(&self.sealed_key).into())])
     }
 
     pub fn parse(j: &Json) -> Option<Recovery> {
         let get = |k: &str| base64::decode(j.get(k)?.str()?);
-        Some(Recovery { seal: get("seal")?.try_into().ok()?, sealed_key: get("key")?, check: get("check")? })
+        Some(Recovery { seal: get("seal")?.try_into().ok()?, sealed_key: get("key")? })
     }
 }
 

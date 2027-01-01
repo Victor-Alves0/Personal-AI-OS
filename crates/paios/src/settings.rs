@@ -3,6 +3,7 @@
 use crate::args::duration;
 use crate::session::Limits;
 use paios_core::json::{Json, object};
+use paios_vault::Retention;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,6 +20,8 @@ pub fn limit(s: &str) -> Result<Duration, String> {
 pub struct Settings {
     pub idle: String,
     pub max: String,
+    /// How many daily, weekly and monthly versions the copies keep.
+    pub versions: String,
     /// Folders that receive an encrypted copy.
     pub copies: Vec<PathBuf>,
 }
@@ -34,15 +37,35 @@ impl Settings {
         let get = |k: &str, default: &str| j.get(k).and_then(Json::str).unwrap_or(default).to_string();
         let copies = j.get("copies").and_then(Json::arr).unwrap_or(&[]);
         let copies = copies.iter().filter_map(|c| c.str().map(PathBuf::from)).collect();
-        Ok(Settings { idle: get("idle", "15m"), max: get("max", "8h"), copies })
+        Ok(Settings { idle: get("idle", "15m"), max: get("max", "8h"), versions: get("versions", "7/4/12"), copies })
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         self.limits()?;
+        self.retention()?;
         let copies = self.copies.iter().map(|c| c.to_str().map(Json::from)).collect::<Option<Vec<_>>>();
         let copies = Json::Arr(copies.ok_or("the folder of a copy must have a valid UTF-8 name")?);
-        let j = object([("idle", self.idle.as_str().into()), ("max", self.max.as_str().into()), ("copies", copies)]);
+        let j = object([
+            ("idle", self.idle.as_str().into()),
+            ("max", self.max.as_str().into()),
+            ("versions", self.versions.as_str().into()),
+            ("copies", copies),
+        ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub fn retention(&self) -> Result<Retention, String> {
+        if self.versions == "off" {
+            return Ok(Retention::NONE);
+        }
+        let parts: Option<Vec<usize>> =
+            self.versions.split('/').map(|n| n.parse().ok().filter(|n| *n < 1000)).collect();
+        match parts.as_deref() {
+            Some([days, weeks, months]) if days + weeks + months > 0 => {
+                Ok(Retention { days: *days, weeks: *weeks, months: *months })
+            }
+            _ => Err(format!("bad versions {}, use DAYS/WEEKS/MONTHS, like 7/4/12, or off", self.versions)),
+        }
     }
 
     pub fn limits(&self) -> Result<Limits, String> {
@@ -52,6 +75,6 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "idle {}\nmax {}", self.idle, self.max)
+        write!(f, "idle {}\nmax {}\nversions {}", self.idle, self.max, self.versions)
     }
 }
