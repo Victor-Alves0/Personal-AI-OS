@@ -1,0 +1,196 @@
+//! The open vault. This process exists only between unlock and lock: closing
+//! is ending it, so no key can be left behind.
+
+use crate::service::{Service, envelope};
+use paios_core::Access;
+use paios_core::json::{Json, object};
+use paios_platform::channel::{self, Connection, Listener};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+pub struct Limits {
+    /// Closes after this long without use.
+    pub idle: Duration,
+    /// Closes after this long, used or not.
+    pub total: Duration,
+}
+
+/// A moment that counts the time the computer spent asleep.
+#[derive(Clone, Copy)]
+struct Moment(Instant, SystemTime);
+
+impl Moment {
+    fn now() -> Self {
+        Moment(Instant::now(), SystemTime::now())
+    }
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed().max(self.1.elapsed().unwrap_or_default())
+    }
+}
+
+struct Session {
+    service: Mutex<Option<Service>>,
+    listener: Listener,
+    limits: Limits,
+    began: Moment,
+    used: Mutex<Moment>,
+}
+
+fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic aborts the process, so nobody leaves a lock half done.
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Session {
+    fn remaining(&self) -> Duration {
+        let idle = self.limits.idle.saturating_sub(guard(&self.used).elapsed());
+        idle.min(self.limits.total.saturating_sub(self.began.elapsed()))
+    }
+
+    /// Ends everything. `last` goes to whoever asked, once it is done.
+    fn close(&self, last: Option<&mut Connection>) -> ! {
+        self.listener.remove();
+        if let Some(s) = guard(&self.service).take() {
+            s.close();
+        }
+        if let Some(c) = last {
+            let _ = c.send(&envelope(Ok("locked".into())));
+        }
+        std::process::exit(0)
+    }
+
+    fn serve(&self, mut c: Connection) {
+        while let Ok(Some(line)) = c.receive() {
+            if self.remaining().is_zero() {
+                self.close(None);
+            }
+            let answer = match Json::parse(&line) {
+                Err(e) => Err(e),
+                Ok(r) => match r.get("op").and_then(Json::str) {
+                    Some("lock") => self.close(Some(&mut c)),
+                    op => {
+                        // Asking for the status is not using the vault.
+                        if op != Some("status") {
+                            *guard(&self.used) = Moment::now();
+                        }
+                        let mut service = guard(&self.service);
+                        let Some(s) = service.as_mut() else { return };
+                        let a = s.answer(&Access::owner(), &r);
+                        drop(service);
+                        if op == Some("status") { a.map(|a| format!("open, {a}\n{}", self.times())) } else { a }
+                    }
+                },
+            };
+            if c.send(&envelope(answer)).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn times(&self) -> String {
+        format!("locks in {} min without use", self.remaining().as_secs().div_ceil(60))
+    }
+}
+
+/// Runs in the new process. The password comes through the standard input, so
+/// that it never shows up among the arguments.
+pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
+    paios_platform::harden();
+    let begin = || -> Result<(Service, Listener), String> {
+        let mut password = String::new();
+        std::io::stdin().lock().read_line(&mut password).map_err(|e| e.to_string())?;
+        let service = Service::open(root, state, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
+        let mut bytes = password.into_bytes();
+        paios_crypto::wipe(&mut bytes);
+        let service = service.map_err(|e| e.to_string())?;
+        let listener = Listener::bind(&channel_dir(root, state)?, paios_platform::random).map_err(|e| e.to_string())?;
+        Ok((service, listener))
+    };
+    let say = |a| {
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{}", envelope(a)).and_then(|()| out.flush());
+    };
+    let (service, listener) = match begin() {
+        Ok(x) => x,
+        Err(e) => {
+            say(Err(e));
+            std::process::exit(1)
+        }
+    };
+    let status = service.status();
+    let now = Moment::now();
+    let session =
+        Arc::new(Session { service: Mutex::new(Some(service)), listener, limits, began: now, used: Mutex::new(now) });
+    let timer = session.clone();
+    std::thread::spawn(move || {
+        loop {
+            let left = timer.remaining();
+            if left.is_zero() {
+                timer.close(None);
+            }
+            // Short naps, because sleeping stops counting while the computer
+            // itself is asleep.
+            std::thread::sleep(left.min(Duration::from_secs(60)));
+        }
+    });
+    say(Ok(status));
+    loop {
+        if let Ok(Some(c)) = session.listener.accept() {
+            let s = session.clone();
+            std::thread::spawn(move || s.serve(c));
+        }
+    }
+}
+
+fn channel_dir(root: &Path, state: &Path) -> Result<PathBuf, String> {
+    Ok(state.join(paios_vault::id(root).map_err(|e| e.to_string())?))
+}
+
+/// Starts the process that keeps the vault open.
+pub fn unlock(root: &Path, state: &Path, password: &str, limits: &Limits) -> Result<String, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = Command::new(me);
+    command
+        .arg("serve-vault")
+        .args([root, state])
+        .args([limits.idle.as_secs().to_string(), limits.total.as_secs().to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = paios_platform::detach(&mut command).spawn().map_err(|e| e.to_string())?;
+    let mut input = child.stdin.take().expect("piped above");
+    input.write_all(format!("{password}\n").as_bytes()).map_err(|e| e.to_string())?;
+    drop(input);
+    let mut line = String::new();
+    let output = child.stdout.take().expect("piped above");
+    std::io::BufReader::new(output).read_line(&mut line).map_err(|e| e.to_string())?;
+    open_envelope(&line)
+}
+
+fn open_envelope(line: &str) -> Result<String, String> {
+    let j = Json::parse(line.trim()).map_err(|_| "the vault process stopped unexpectedly".to_string())?;
+    let text = |k| j.get(k).and_then(Json::str).map(String::from);
+    text("ok").ok_or_else(|| text("error").unwrap_or_else(|| "unexpected answer".into()))
+}
+
+pub struct Client(Connection);
+
+impl Client {
+    /// Nothing means the vault is locked.
+    pub fn connect(root: &Path, state: &Path) -> Result<Option<Client>, String> {
+        Ok(channel::connect(&channel_dir(root, state)?).map_err(|e| e.to_string())?.map(Client))
+    }
+
+    pub fn ask(&mut self, op: &str, fields: Vec<(String, Json)>) -> Result<String, String> {
+        let Json::Obj(mut all) = object([("op", op.into())]) else { unreachable!() };
+        all.extend(fields);
+        self.0.send(&Json::Obj(all).to_string()).map_err(|e| e.to_string())?;
+        match self.0.receive().map_err(|e| e.to_string())? {
+            Some(line) => open_envelope(&line),
+            None => Err("the vault was locked meanwhile".into()),
+        }
+    }
+}

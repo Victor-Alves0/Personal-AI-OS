@@ -1,0 +1,15 @@
+[package]
+name = "paios"
+description = "One memory for all your AIs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+paios-core.workspace = true
+paios-crypto.workspace = true
+paios-platform.workspace = true
+paios-vault.workspace = true

@@ -1,18 +1,16 @@
-# Documentação
+# Documentation
 
-O projeto se organiza em quatro áreas. Segurança atravessa todas.
+The project is organized in four areas. Security runs through all of them.
 
-| Área | Responde | Inclui | Situação |
+| Area | Answers | Includes | State |
 |---|---|---|---|
-| [**Arquitetura**](architecture/README.md) | Como funciona e por quê? | Funcionamento, porquê, segurança, expansões | Versão 0.1 |
-| **Custos** | Quanto consome e quanto custa? | Computação, ferramentas, hospedagem própria | A fazer |
-| **Manutenção** | Como continua funcionando e seguro? | Atualizações, correções, troca de chaves e de algoritmos | A fazer |
-| **Sincronia** | Como não perder e usar em todo lugar? | Plataformas, diversificação, cópias, **restauração** | A fazer |
+| [**Architecture**](architecture/README.md) | How does it work, and why? | How it works, reasons, security, extensions | Version 0.2 |
+| **Costs** | What does it consume and cost? | Computing, tools, self-hosting | First measurements in [study 006](research/006-thesaurus.md) |
+| **Maintenance** | How does it stay working and safe? | Updates, fixes, key and algorithm rotation | To do |
+| **Sync** | How to never lose it and use it anywhere? | Platforms, diversification, copies, **restoring** | To do |
 
-Ajustes sobre a ideia inicial:
+- **Encryption** is split: its design belongs to Architecture, because it changes the files; rotating keys and algorithms belongs to Maintenance.
+- A copy only counts after proving that it **restores**.
+- **Diversification** follows 3-2-1: three copies, in two kinds of place, one away from home.
 
-- **Criptografia** foi dividida: o desenho fica na Arquitetura, porque muda o formato dos arquivos; a troca de chaves e algoritmos fica na Manutenção.
-- **Restauração** entrou na Sincronia: uma cópia só conta depois que se prova que ela abre.
-- **Diversificação** parte da regra 3-2-1: três cópias, em dois tipos de lugar, uma fora de casa.
-
-Os estudos que embasam as decisões estão em [`research`](research/README.md).
+The studies behind the decisions are in [`research`](research/README.md).

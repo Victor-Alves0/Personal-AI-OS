@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "Apache-2.0"
+repository = "https://github.com/Victor-Alves0/Personal-AI-OS"
+
+# Only crates of this repository may appear here. CI enforces it.
+[workspace.dependencies]
+paios-core = { path = "crates/core" }
+paios-crypto = { path = "crates/crypto" }
+paios-platform = { path = "crates/platform" }
+paios-vault = { path = "crates/vault" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Password hashing is unusable without optimization.
+[profile.dev.package.paios-crypto]
+opt-level = 3
