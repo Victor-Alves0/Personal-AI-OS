@@ -102,8 +102,12 @@ mod console {
         pub fn GetStdHandle(which: u32) -> *mut c_void;
         pub fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
         pub fn SetConsoleMode(handle: *mut c_void, mode: u32) -> i32;
+        pub fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
     }
     pub const INPUT: u32 = -10i32 as u32;
+    pub const OUTPUT: u32 = -11i32 as u32;
+    pub const ERROR: u32 = -12i32 as u32;
+    pub const INHERIT: u32 = 1;
     pub const ECHO: u32 = 4;
 }
 
@@ -133,8 +137,16 @@ pub fn detach(command: &mut Command) -> &mut Command {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     #[cfg(windows)]
-    // CREATE_NO_WINDOW and CREATE_NEW_PROCESS_GROUP.
-    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000 | 0x0000_0200);
+    {
+        // Without this the new process would hold on to this program's output,
+        // and whoever reads it would wait until the vault closes.
+        for which in [console::INPUT, console::OUTPUT, console::ERROR] {
+            // SAFETY: only removes a flag from this process's own handles.
+            unsafe { console::SetHandleInformation(console::GetStdHandle(which), console::INHERIT, 0) };
+        }
+        // CREATE_NO_WINDOW and CREATE_NEW_PROCESS_GROUP.
+        std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000 | 0x0000_0200);
+    }
     command
 }
 

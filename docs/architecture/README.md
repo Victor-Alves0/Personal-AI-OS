@@ -131,7 +131,7 @@ flowchart LR
 
 `unsafe` code is forbidden everywhere but in `platform`, which needs it for system calls.
 
-**Local channel.** Linux and macOS use a local socket in a folder only the person can open. Windows uses a port on `127.0.0.1` with a secret, because Rust's local sockets are still experimental there.
+**Local channel.** Linux and macOS use a local socket in a folder only the person can open. Windows uses a port on `127.0.0.1` with a secret, because Rust's local sockets are still experimental there. The same happens if the home folder's path is too long for a socket.
 
 ## 7. Security
 

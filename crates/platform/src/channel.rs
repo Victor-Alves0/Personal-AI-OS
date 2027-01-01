@@ -53,13 +53,17 @@ impl Listener {
     pub fn bind(dir: &Path, random: fn(&mut [u8]) -> io::Result<()>) -> io::Result<Listener> {
         #[cfg(unix)]
         {
-            let _ = random;
             let path = dir.join("channel");
             // The caller holds the vault's lock, so an old socket is garbage.
             let _ = std::fs::remove_file(&path);
-            Ok(Listener::Socket(std::os::unix::net::UnixListener::bind(&path)?, path))
+            match std::os::unix::net::UnixListener::bind(&path) {
+                Ok(l) => return Ok(Listener::Socket(l, path)),
+                // The path of a socket has a limit near 100 bytes, which a
+                // long home folder may exceed.
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+                Err(e) => return Err(e),
+            }
         }
-        #[cfg(not(unix))]
         Self::bind_port(dir, random)
     }
 
@@ -131,14 +135,13 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 pub fn connect(dir: &Path) -> io::Result<Option<Connection>> {
     #[cfg(unix)]
     {
-        use io::ErrorKind::{ConnectionRefused, NotFound};
+        use io::ErrorKind::{ConnectionRefused, InvalidInput, NotFound};
         match std::os::unix::net::UnixStream::connect(dir.join("channel")) {
-            Ok(s) => Ok(Some(Connection::new(s))),
-            Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => Ok(None),
-            Err(e) => Err(e),
+            Ok(s) => return Ok(Some(Connection::new(s))),
+            Err(e) if matches!(e.kind(), NotFound | ConnectionRefused | InvalidInput) => {}
+            Err(e) => return Err(e),
         }
     }
-    #[cfg(not(unix))]
     connect_port(dir)
 }
 
@@ -192,6 +195,11 @@ mod tests {
         stranger.write_all(format!("{}\n", "0".repeat(64)).as_bytes()).unwrap();
         assert!(l.accept().unwrap().is_none());
         talk(l, connect_port, &dir);
+
+        // Too long for a socket.
+        let long = dir.join("x".repeat(120));
+        std::fs::create_dir_all(&long).unwrap();
+        talk(Listener::bind(&long, crate::random).unwrap(), connect, &long);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
