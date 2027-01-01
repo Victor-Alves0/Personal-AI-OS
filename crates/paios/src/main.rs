@@ -7,12 +7,14 @@ mod connect;
 mod mcp;
 mod service;
 mod session;
+mod settings;
 
 use args::{Args, data_field, duration};
 use paios_core::json::Json;
 use paios_core::time;
 use paios_crypto::{PasswordCost, wipe};
 use session::{Client, Limits};
+use settings::{Settings, limit};
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,12 +24,14 @@ paios: one memory for all your AIs
 
   paios init [--memory MIB]              create the vault
   paios unlock [--idle 15m] [--max 8h]   open it with the password
+  paios config [idle|max TIME]           when it locks by itself: 30m, 8h, 2d, never
   paios lock                             close it now
   paios status
   paios passwd                           change the password
 
-  paios connect [AI]...                  give the memory to Claude Code, Codex
-                [--read-only] [--space S]... [--private]
+  paios connect [AI]...                  give the memory to claude, codex, agy,
+                [--read-only] [--space S]...     gemini, deepseek or another
+  paios allow AI [--for 10m]             let it see private notes for a while
   paios clients                          who is connected
   paios disconnect AI
 
@@ -44,6 +48,8 @@ paios: one memory for all your AIs
   paios import FILE|-    one JSON note per line: {\"text\":\"...\"}
   paios export           the same format, NOT encrypted, to the output
 
+Private notes are left out of search, read, query, forget and export, unless
+--private is given, which asks for the password.
 Dates are YYYY-MM-DD, in UTC. The vault folder can be set with --vault or PAIOS_VAULT.";
 
 /// The vault is closed. Programs can tell it apart from other errors.
@@ -159,6 +165,15 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             }
         }
         "connect" => connect::connect(a, &place),
+        "allow" => {
+            let time = duration(&a.one("for").unwrap_or_else(|| "10m".into())).map_err(Fail::Usage)?;
+            let name = a.text()?;
+            a.end()?;
+            let mut client = place.client()?;
+            let f = vec![("name".into(), name.into()), ("seconds".into(), time.as_secs().into()), password()?];
+            Ok(client.ask("allow", f)?)
+        }
+        "config" => config(a, &place),
         "disconnect" => connect::disconnect(a, &place),
         "clients" => connect::list(a, &place),
         "mcp" => {
@@ -173,43 +188,52 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         "search" => {
             let mut f = filters(&mut a);
             f.extend(a.numbers(&["limit", "excerpt"])?);
+            let private = a.flag("private");
             f.push(("text".into(), a.text()?.into()));
             a.end()?;
-            Ok(place.client()?.ask("search", f)?)
+            Ok(ask(&place, "search", f, private)?)
         }
         "read" => {
             let mut f = a.numbers(&["from", "max"])?;
+            let private = a.flag("private");
             let ids = std::mem::take(&mut a.rest);
             if ids.is_empty() {
                 return Err(Fail::Usage("which memory?".into()));
             }
             f.push(("ids".into(), Json::Arr(ids.into_iter().map(Json::Str).collect())));
             a.end()?;
-            Ok(place.client()?.ask("read", f)?)
+            Ok(ask(&place, "read", f, private)?)
         }
         "query" => {
             let mut f = filters(&mut a);
             f.extend(a.numbers(&["limit"])?);
+            let private = a.flag("private");
             f.push(("where".into(), a.many("where")));
             f.push(("count".into(), a.flag("count").into()));
             for k in ["sum", "by"] {
                 f.extend(a.one(k).map(|v| (k.to_string(), v.into())));
             }
             a.end()?;
-            Ok(place.client()?.ask("query", f)?)
+            Ok(ask(&place, "query", f, private)?)
         }
         "forget" => {
-            let id = a.text()?;
+            let (id, private) = (a.text()?, a.flag("private"));
             a.end()?;
-            Ok(place.client()?.ask("forget", vec![("id".into(), id.into())])?)
+            Ok(ask(&place, "forget", vec![("id".into(), id.into())], private)?)
         }
         "import" => import(a, &place),
         "export" => {
+            let private = a.flag("private");
             a.end()?;
             let (mut c, mut from) = (place.client()?, 0u64);
+            let secret = if private { Some(password()?) } else { None };
+            if !private {
+                eprintln!("Private notes are left out, add --private to include them.");
+            }
             let mut out = std::io::stdout().lock();
             loop {
-                let text = c.ask("export", vec![("from".into(), from.into())])?;
+                let text =
+                    c.ask("export", secret.clone().into_iter().chain([("from".into(), from.into())]).collect())?;
                 let (next, notes) = text.split_once('\n').unwrap_or(("end", ""));
                 out.write_all(notes.as_bytes()).map_err(io)?;
                 match next.parse() {
@@ -220,6 +244,34 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         }
         other => Err(Fail::Usage(format!("unknown command: {other}"))),
     }
+}
+
+fn password() -> Result<(String, Json), Fail> {
+    let p = paios_platform::password("Password").map_err(|e| Fail::Other(e.to_string()))?;
+    Ok(("password".into(), p.into()))
+}
+
+fn ask(place: &Place, op: &str, mut fields: Vec<(String, Json)>, private: bool) -> Result<String, Fail> {
+    let mut client = place.client()?;
+    if private {
+        fields.push(password()?);
+    }
+    Ok(client.ask(op, fields)?)
+}
+
+fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
+    let words = std::mem::take(&mut a.rest);
+    a.end()?;
+    let dir = place.private()?;
+    let mut s = Settings::load(&dir)?;
+    match &words[..] {
+        [] => return Ok(s.to_string()),
+        [name, value] if name == "idle" => s.idle = value.clone(),
+        [name, value] if name == "max" => s.max = value.clone(),
+        _ => return Err(Fail::Usage("config takes idle or max, and a time".into())),
+    }
+    s.save(&dir).map_err(Fail::Usage)?;
+    Ok(format!("{s}\nvalid from the next unlock"))
 }
 
 fn filters(a: &mut Args) -> Vec<(String, Json)> {
@@ -272,8 +324,9 @@ fn init(a: &mut Args, place: &Place) -> Result<String, Fail> {
 }
 
 fn unlock(a: &mut Args, place: &Place) -> Result<String, Fail> {
-    let time = |v: Option<String>, default: &str| duration(&v.unwrap_or_else(|| default.into())).map_err(Fail::Usage);
-    let limits = Limits { idle: time(a.one("idle"), "15m")?, total: time(a.one("max"), "8h")? };
+    let Limits { idle, total } = Settings::load(&place.private()?)?.limits()?;
+    let time = |v: Option<String>, default| v.map_or(Ok(default), |v| limit(&v)).map_err(Fail::Usage);
+    let limits = Limits { idle: time(a.one("idle"), idle)?, total: time(a.one("max"), total)? };
     a.end()?;
     match place.client() {
         Ok(_) => return Ok("already open".into()),

@@ -341,6 +341,16 @@ impl Vault {
         }
     }
 
+    /// Whether this is the password of the vault that is open. Comparing the
+    /// keys makes a swapped header useless.
+    pub fn is_password(&self, password: &[u8]) -> Result<bool> {
+        match Header::read(&self.root)?.open(password) {
+            Ok(key) => Ok(key.derive(b"records").expose() == self.records_key.expose()),
+            Err(Error::WrongPassword) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn device(&self) -> u64 {
         self.device
     }

@@ -2,7 +2,7 @@
 
 One memory for all your AIs, encrypted, on your own computer.
 
-**Status:** Claude Code, Codex and any other AI that speaks MCP can share one memory. Copies and sync are the next stage. The code has had no independent security review, so **do not keep your only copy of anything here**.
+**Status:** Claude Code, Codex, Gemini, DeepSeek and any other AI that speaks MCP can share one memory. Copies and sync are the next stage. The code has had no independent security review, so **do not keep your only copy of anything here**.
 
 ## Principles
 
@@ -19,7 +19,7 @@ Needs [Rust](https://rustup.rs) 1.91 or newer.
 cargo install --path crates/paios
 
 paios init                 # creates the vault and asks for a password
-paios unlock               # opens it; closes by itself after 15 idle minutes
+paios unlock               # opens it; by default closes after 15 idle minutes
 
 paios remember "Ana is allergic to peanuts" --tag person
 paios search "what can Ana not eat"
@@ -34,12 +34,23 @@ paios lock
 ## Connect your AIs
 
 ```sh
-paios connect              # finds Claude Code and Codex and sets them up
+paios connect              # finds the AIs installed here and sets them up
 ```
 
 Or ask your AI: *"Install Personal AI OS from this repository and run `paios connect`."* The one thing it cannot do for you is the password: run `paios init` and `paios unlock` yourself, in your own terminal.
 
-Each AI has its own permissions. By default it reads and writes everything except notes marked `--private`.
+| AI | Program | Set up by `paios connect` |
+|---|---|---|
+| Claude | Claude Code | Yes |
+| ChatGPT | Codex | Yes |
+| Gemini | Antigravity CLI (`agy`), Gemini CLI | Yes |
+| DeepSeek | Inside Claude Code or Codex | Yes, by connecting that program |
+| DeepSeek | DeepSeek Harness | `paios connect deepseek` gives the line to paste |
+| Any other with MCP | | `paios connect NAME` gives the settings to paste |
+
+Chat websites and phone apps cannot reach a program on your computer, so they are not included.
+
+Each AI has its own permissions. By default it reads and writes everything except private notes.
 
 ```sh
 paios connect codex --read-only --space work
@@ -47,9 +58,26 @@ paios clients
 paios disconnect codex
 ```
 
-For any other AI, `paios connect NAME` prints the settings to paste.
+### Private notes
 
-> What an AI reads goes to the company that runs it. And an AI that can run commands on your computer can also run `paios` as if it were you, so these permissions are a guard rail, not a wall. See [security](docs/architecture/README.md#7-security).
+Save with `--private` what no AI should see. From then on, reading it takes the vault password every time, even in your own terminal. An AI that can run commands does not get around this, because it does not know the password.
+
+```sh
+paios remember "My salary is 5000" --private
+paios search salary --private      # asks for the password
+paios allow claude --for 10m       # asks for the password, then Claude can see them
+```
+
+### When it locks
+
+```sh
+paios config idle 30m      # without use; 15m unless you change it
+paios config max never     # in total; 8h unless you change it
+```
+
+With `never` in both, the vault stays open until `paios lock` or until the computer restarts.
+
+> What an AI reads goes to the company that runs it. And an AI that can run commands on your computer can also run `paios` as if it were you: only private notes are protected from that. See [security](docs/architecture/README.md#7-security).
 
 ## Measured
 

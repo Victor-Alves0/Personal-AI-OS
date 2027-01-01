@@ -191,9 +191,6 @@ impl Store {
         if !access.space(&note.space) {
             return Err(Error::Denied("space out of reach"));
         }
-        if note.private && !access.private {
-            return Err(Error::Denied("private notes"));
-        }
         if note.text.trim().is_empty() && note.data.is_empty() {
             return invalid("nothing to remember");
         }
@@ -215,7 +212,9 @@ impl Store {
             }
             None => {
                 // Figures may repeat for good reason, such as two equal expenses.
+                // Saying that a private note exists would let others guess it.
                 if note.data.is_empty()
+                    && (access.private || !note.private)
                     && let Some(d) = self.twin(&note)
                 {
                     return Ok(Plan::Exists(d));
@@ -310,6 +309,9 @@ impl Store {
     pub fn len(&self) -> usize {
         self.heads.len()
     }
+    pub fn has_private(&self) -> bool {
+        self.docs.iter().any(|d| d.live && d.note.private)
+    }
     pub fn is_empty(&self) -> bool {
         self.heads.is_empty()
     }
@@ -395,7 +397,11 @@ mod tests {
         }
         assert!(matches!(b.put(&ai, note("x"), None), Err(Error::Denied(_))));
         let work = |private| Note { space: "work".into(), private, ..note("y") };
-        assert!(matches!(b.put(&ai, work(true), None), Err(Error::Denied(_))));
+        // It may save a private note, but not see it afterwards, nor learn
+        // that the same one was already there.
+        let blind = b.put(&ai, work(true), None).unwrap();
+        assert!(matches!(b.store.read(&ai, &blind.text()), Err(Error::NotFound(_))));
+        assert_ne!(b.put(&ai, work(true), None).unwrap(), blind);
         let reader = Access { write: false, ..ai };
         assert!(matches!(b.put(&reader, work(false), None), Err(Error::Denied(_))));
     }

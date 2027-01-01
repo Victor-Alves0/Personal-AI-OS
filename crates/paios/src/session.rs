@@ -3,9 +3,11 @@
 
 use crate::clients::{Clients, OPERATIONS};
 use crate::service::{Service, envelope};
+use crate::settings::NEVER;
 use paios_core::Access;
 use paios_core::json::{Json, object};
 use paios_platform::channel::{self, Connection, Listener};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -38,6 +40,8 @@ struct Session {
     /// The vault's folder on this machine.
     dir: PathBuf,
     limits: Limits,
+    /// Until when each AI may see private notes.
+    allowed: Mutex<HashMap<String, (Moment, Duration)>>,
     began: Moment,
     used: Mutex<Moment>,
 }
@@ -65,6 +69,39 @@ impl Session {
         std::process::exit(0)
     }
 
+    fn check(&self, password: &str) -> Result<(), String> {
+        let ok = match guard(&self.service).as_ref() {
+            Some(s) => s.is_password(password)?,
+            None => false,
+        };
+        if ok { Ok(()) } else { Err("wrong password".into()) }
+    }
+
+    /// Lets an AI see private notes for a while.
+    fn allow(&self, r: &Json) -> Result<String, String> {
+        let name = r.get("name").and_then(Json::str).unwrap_or("");
+        let seconds = r.get("seconds").and_then(Json::int).ok_or("missing seconds")?;
+        self.client(name)?;
+        self.check(r.get("password").and_then(Json::str).ok_or("missing password")?)?;
+        guard(&self.allowed).insert(name.into(), (Moment::now(), Duration::from_secs(seconds)));
+        Ok(format!("{name} can see private notes for {}", span(Duration::from_secs(seconds))))
+    }
+
+    fn is_allowed(&self, name: &str) -> bool {
+        guard(&self.allowed).get(name).is_some_and(|(since, time)| since.elapsed() < *time)
+    }
+
+    /// What this request may see. Private notes ask for the password each time,
+    /// because an AI that can run commands passes for the person.
+    fn access(&self, base: &Access, is_client: bool, r: &Json) -> Result<Access, String> {
+        let private = match r.get("password").and_then(Json::str) {
+            _ if is_client => self.is_allowed(&base.name),
+            Some(p) => self.check(p).map(|()| true)?,
+            None => false,
+        };
+        Ok(Access { private, ..base.clone() })
+    }
+
     /// The permissions of an AI that says who it is.
     fn client(&self, name: &str) -> Result<Access, String> {
         let known = Clients::load(&self.dir)?.get(name).cloned();
@@ -75,7 +112,7 @@ impl Session {
         // Whoever does not say it is an AI is the person. This keeps honest
         // programs within their limits; it does not stop a malicious one,
         // which could run any command the person can.
-        let mut access = Access::owner();
+        let mut access = Access { private: false, ..Access::owner() };
         let mut is_client = false;
         while let Ok(Some(line)) = c.receive() {
             if self.remaining().is_zero() {
@@ -99,16 +136,17 @@ impl Session {
                     op if is_client && !op.is_some_and(|op| OPERATIONS.contains(&op)) => {
                         Err("not allowed: only the person can do this".into())
                     }
+                    Some("allow") => self.allow(&r),
                     Some("lock") => self.close(Some(&mut c)),
                     op => {
                         // Asking for the status is not using the vault.
                         if op != Some("status") {
                             *guard(&self.used) = Moment::now();
                         }
-                        let mut service = guard(&self.service);
-                        let Some(s) = service.as_mut() else { return };
-                        let a = s.answer(&access, &r);
-                        drop(service);
+                        let a = self.access(&access, is_client, &r).and_then(|access| {
+                            let mut service = guard(&self.service);
+                            service.as_mut().ok_or("locked")?.answer(&access, &r)
+                        });
                         if op == Some("status") { a.map(|a| format!("open, {a}\n{}", self.times())) } else { a }
                     }
                 },
@@ -120,7 +158,22 @@ impl Session {
     }
 
     fn times(&self) -> String {
-        format!("locks in {} min without use", self.remaining().as_secs().div_ceil(60))
+        let (idle, total) = (self.limits.idle, self.limits.total.saturating_sub(self.began.elapsed()));
+        match (idle == NEVER, self.limits.total == NEVER) {
+            (true, true) => "stays open until you lock it".into(),
+            (true, false) => format!("locks in {}", span(total)),
+            _ => format!("locks after {} without use", span(idle.min(total))),
+        }
+    }
+}
+
+/// Rounded up, in the largest unit that fits.
+fn span(d: Duration) -> String {
+    match d.as_secs() {
+        s @ 0..60 => format!("{s} s"),
+        s @ 60..7200 => format!("{} min", s.div_ceil(60)),
+        s @ 7200..172_800 => format!("{} h", s.div_ceil(3600)),
+        s => format!("{} days", s.div_ceil(86400)),
     }
 }
 
@@ -157,6 +210,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         listener,
         dir,
         limits,
+        allowed: Mutex::default(),
         began: now,
         used: Mutex::new(now),
     });

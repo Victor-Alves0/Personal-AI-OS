@@ -1,0 +1,51 @@
+//! Choices of this computer, kept outside the vault.
+
+use crate::args::duration;
+use crate::session::Limits;
+use paios_core::json::{Json, object};
+use std::path::Path;
+use std::time::Duration;
+
+const FILE: &str = "settings.json";
+
+/// Whole seconds, as they are handed to the process of the vault.
+pub const NEVER: Duration = Duration::from_secs(u64::MAX);
+
+/// `15m`, `8h`, `2d` or `never`.
+pub fn limit(s: &str) -> Result<Duration, String> {
+    if s == "never" { Ok(NEVER) } else { duration(s) }
+}
+
+pub struct Settings {
+    pub idle: String,
+    pub max: String,
+}
+
+impl Settings {
+    pub fn load(dir: &Path) -> Result<Settings, String> {
+        let path = dir.join(FILE);
+        let j = match std::fs::read_to_string(&path) {
+            Ok(t) => Json::parse(&t).map_err(|e| format!("{}: {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Json::Null,
+            Err(e) => return Err(e.to_string()),
+        };
+        let get = |k: &str, default: &str| j.get(k).and_then(Json::str).unwrap_or(default).to_string();
+        Ok(Settings { idle: get("idle", "15m"), max: get("max", "8h") })
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<(), String> {
+        self.limits()?;
+        let j = object([("idle", self.idle.as_str().into()), ("max", self.max.as_str().into())]);
+        paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub fn limits(&self) -> Result<Limits, String> {
+        Ok(Limits { idle: limit(&self.idle)?, total: limit(&self.max)? })
+    }
+}
+
+impl std::fmt::Display for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "idle {}\nmax {}", self.idle, self.max)
+    }
+}

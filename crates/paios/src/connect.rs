@@ -11,8 +11,21 @@ use std::io::IsTerminal;
 use std::process::{Command, Stdio};
 
 const NAME: &str = "paios";
-/// The AIs we know how to configure.
-const KNOWN: [&str; 2] = ["claude", "codex"];
+
+/// The AIs that have a command to add a server: the program, the rest of the
+/// command to add and to remove. What runs the bridge comes after the first.
+const KNOWN: [(&str, &[&str], &[&str]); 4] = [
+    ("claude", &["mcp", "add", "--scope", "user", NAME, "--"], &["mcp", "remove", "--scope", "user", NAME]),
+    ("codex", &["mcp", "add", NAME, "--"], &["mcp", "remove", NAME]),
+    // Google's Antigravity, for most Gemini accounts.
+    ("agy", &["mcp", "add", NAME, "--"], &["mcp", "remove", NAME]),
+    // Gemini CLI, now only for companies.
+    ("gemini", &["mcp", "add", "--scope", "user", NAME], &["mcp", "remove", "--scope", "user", NAME]),
+];
+
+fn known(ai: &str) -> Option<&'static (&'static str, &'static [&'static str], &'static [&'static str])> {
+    KNOWN.iter().find(|k| k.0 == ai)
+}
 
 /// On Windows, programs installed by npm are `.cmd` files.
 fn program(ai: &str, arguments: &[&str]) -> Option<(bool, String)> {
@@ -24,11 +37,11 @@ fn program(ai: &str, arguments: &[&str]) -> Option<(bool, String)> {
 }
 
 pub fn connect(mut a: Args, place: &Place) -> Result<String, Fail> {
-    let (read_only, private, spaces) = (a.flag("read-only"), a.flag("private"), a.all("space"));
+    let (read_only, spaces) = (a.flag("read-only"), a.all("space"));
     let mut names = std::mem::take(&mut a.rest);
     a.end()?;
     let dir = place.private()?;
-    let found: Vec<&str> = KNOWN.into_iter().filter(|ai| program(ai, &["--version"]).is_some()).collect();
+    let found: Vec<&str> = KNOWN.iter().map(|k| k.0).filter(|ai| program(ai, &["--version"]).is_some()).collect();
     if names.is_empty() {
         names = found.iter().map(|s| s.to_string()).collect();
         if names.is_empty() {
@@ -42,17 +55,12 @@ pub fn connect(mut a: Args, place: &Place) -> Result<String, Fail> {
             return Err(Fail::Usage(format!("bad name {name}, use lowercase letters, digits and -")));
         }
         let old = clients.get(&name).cloned();
-        let chosen = read_only || private || !spaces.is_empty();
+        let chosen = read_only || !spaces.is_empty();
         let base = Access { name: name.clone(), write: true, private: false, spaces: None };
         let access = match &old {
             // Connecting again must not change what was decided before.
             Some(old) if !chosen => old.clone(),
-            _ => Access {
-                write: !read_only,
-                private,
-                spaces: (!spaces.is_empty()).then(|| spaces.clone()),
-                ..base.clone()
-            },
+            _ => Access { write: !read_only, spaces: (!spaces.is_empty()).then(|| spaces.clone()), ..base.clone() },
         };
         // An AI can run this command. Giving more power takes a person.
         if widens(old.as_ref().unwrap_or(&base), &access) && !std::io::stdin().is_terminal() {
@@ -77,20 +85,32 @@ fn configure(name: &str, place: &Place, installed: bool) -> Result<String, Fail>
     let bridge = ["mcp", "--client", name, "--vault", &root, "--state", &state];
     if installed {
         // Replaces an earlier connection, if there is one.
-        let (remove, mut add) = match name {
-            "claude" => {
-                (vec!["mcp", "remove", "--scope", "user", NAME], vec!["mcp", "add", "--scope", "user", NAME, "--"])
-            }
-            _ => (vec!["mcp", "remove", NAME], vec!["mcp", "add", NAME, "--"]),
-        };
+        let (_, add, remove) = known(name).expect("only known ones are looked for");
+        let mut add = add.to_vec();
         add.push(&me);
         add.extend(bridge);
-        program(name, &remove);
+        program(name, remove);
         return match program(name, &add) {
             Some((true, _)) => Ok(format!("  connected, open a new {name} session to use it")),
             Some((false, e)) => Err(Fail::Other(format!("{name} refused the connection: {e}"))),
             None => Err(Fail::Other(format!("{name} could not be started"))),
         };
+    }
+    if name == "deepseek" {
+        // Its settings are a file that the person may have changed, so it is
+        // not for us to rewrite. JSON is valid YAML.
+        let config = object([
+            ("serverName", NAME.into()),
+            ("transport", "stdio".into()),
+            ("command", me.into()),
+            ("args", Json::Arr(bridge.iter().map(|a| (*a).into()).collect())),
+        ]);
+        let row =
+            object([("id", "memory-paios".into()), ("name", "@deepseek-ai/dsh-mcp-client".into()), ("config", config)]);
+        return Ok(format!(
+            "  for DeepSeek Harness, add this line to cordis.patch.yml in its folder:\n- insert: [{row}]\n  \
+             for DeepSeek inside Claude Code or Codex, connect that program instead"
+        ));
     }
     let server = object([("command", me.into()), ("args", Json::Arr(bridge.iter().map(|a| (*a).into()).collect()))]);
     Ok(format!("  add this to its MCP settings:\n  {}", object([("mcpServers", object([(NAME, server)]))])))
@@ -99,13 +119,9 @@ fn configure(name: &str, place: &Place, installed: bool) -> Result<String, Fail>
 pub fn disconnect(mut a: Args, place: &Place) -> Result<String, Fail> {
     let name = a.text()?;
     a.end()?;
-    let known = Clients::load(&place.private()?)?.remove(&name)?;
-    let removed = match name.as_str() {
-        "claude" => program("claude", &["mcp", "remove", "--scope", "user", NAME]),
-        "codex" => program("codex", &["mcp", "remove", NAME]),
-        _ => None,
-    };
-    match (known, removed) {
+    let was = Clients::load(&place.private()?)?.remove(&name)?;
+    let removed = known(&name).and_then(|(ai, _, remove)| program(ai, remove));
+    match (was, removed) {
         (false, r) if !matches!(r, Some((true, _))) => Err(Fail::Other(format!("{name} was not connected"))),
         _ => Ok(format!("{name} disconnected")),
     }
