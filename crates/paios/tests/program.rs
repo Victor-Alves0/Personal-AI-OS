@@ -21,6 +21,8 @@ impl Home {
     fn run(&self, args: &[&str], input: &str) -> (i32, String, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_paios"));
         c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_remove("PAIOS_VAULT");
+        // Never the real AIs of whoever runs the tests.
+        c.env("PATH", self.0.join("bin"));
         for v in ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"] {
             c.env(v, &self.0);
         }
@@ -35,6 +37,23 @@ impl Home {
         let args: Vec<&str> = line.split(' ').collect();
         let (code, out, err) = self.run(&args, input);
         assert_eq!(code, 0, "{line}: {err}");
+        out
+    }
+
+    /// Calls tools as an AI would and gives the text of each answer.
+    fn mcp(&self, client: &str, calls: &[(&str, &str)]) -> Vec<String> {
+        let input: String = calls
+            .iter()
+            .enumerate()
+            .map(|(i, (tool, arguments))| {
+                let params = format!(r#"{{"name":"{tool}","arguments":{arguments}}}"#);
+                format!("{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"tools/call\",\"params\":{params}}}\n")
+            })
+            .collect();
+        let (code, out, err) = self.run(&["mcp", "--client", client], &input);
+        assert_eq!((code, err.as_str()), (0, ""));
+        let out: Vec<String> = out.lines().map(String::from).collect();
+        assert_eq!(out.len(), calls.len());
         out
     }
 
@@ -127,4 +146,81 @@ fn password_change() {
     h.ok("passwd --memory 19", "correct horse\nbattery staple\n");
     assert_eq!(h.run(&["unlock"], "correct horse\n").2, "wrong password");
     h.ok("unlock", "battery staple\n");
+}
+
+#[test]
+fn an_ai_uses_the_memory() {
+    let h = Home::new("mcp");
+    let search = [("search", r#"{"text":"salary"}"#)];
+    assert!(h.mcp("robot", &search)[0].contains("paios unlock"));
+    h.unlock();
+    assert!(h.mcp("robot", &search)[0].contains("robot is not connected"));
+
+    // An AI that we do not know how to configure gets the settings to paste.
+    assert!(h.ok("connect robot", "").contains("mcpServers"));
+    assert!(h.run(&["connect"], "").2.contains("No known AI"));
+    h.ok("remember salary is 100 --private", "");
+    h.ok("remember the salary review is in May --space work", "");
+    let r = h.mcp(
+        "robot",
+        &[
+            search[0],
+            ("remember", r#"{"text":"Ana prefers tea","tags":["person"],"until":"2099-01-01"}"#),
+            ("search", r#"{"text":"tea","tags":"person"}"#),
+            ("search", r#"{"text":"tea","limit":"many"}"#),
+            ("remember", r#"{"text":"x","until":"soon"}"#),
+            ("query", r#"{"count":true}"#),
+            ("search", r#"{"text":""}"#),
+        ],
+    );
+    assert!(r[0].contains("May") && !r[0].contains("100"), "{}", r[0]);
+    assert!(r[1].contains("saved") && r[2].contains("prefers tea"), "{r:?}");
+    assert!(r[3].contains("isError") && r[4].contains("bad until"), "{r:?}");
+    assert!(r[6].contains("prefers tea") && r[6].contains("May") && !r[6].contains("100"), "{}", r[6]);
+    assert!(r[5].contains(r#""text":"2""#), "{}", r[5]);
+    let tea = id(&h.ok("remember Ana prefers tea --tag person", ""));
+
+    // Restricting needs nobody, giving more needs a person at a terminal.
+    h.ok("connect robot --read-only --space work", "");
+    assert_eq!(h.ok("clients", ""), "robot: only reads, only work, except private notes");
+    let r = h.mcp(
+        "robot",
+        &[
+            ("remember", r#"{"text":"y"}"#),
+            ("forget", &format!(r#"{{"id":"{tea}"}}"#)),
+            ("read", &format!(r#"{{"ids":["{tea}"]}}"#)),
+            ("search", r#"{"text":"tea"}"#),
+        ],
+    );
+    assert!(r[..2].iter().all(|r| r.contains("read-only")), "{r:?}");
+    assert!(r[2].contains("not found") && r[3].contains("nothing found"), "{r:?}");
+    for wider in [&["connect", "robot", "--private"][..], &["connect", "robot", "--space", "home"]] {
+        assert!(h.run(wider, "").2.contains("in a terminal"));
+    }
+    h.ok("connect robot", "");
+    assert!(h.ok("clients", "").contains("only work"));
+    assert!(h.run(&["connect", "other", "--private"], "").2.contains("in a terminal"));
+    h.ok("disconnect robot", "");
+    assert!(h.mcp("robot", &search)[0].contains("not connected"));
+    assert!(h.ok("search tea", "").contains("prefers tea"));
+}
+
+#[cfg(unix)]
+#[test]
+fn configures_the_installed_ais() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new("connect");
+    let bin = h.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = h.0.join("log");
+    for ai in ["claude", "codex"] {
+        std::fs::write(bin.join(ai), format!("#!/bin/sh\necho {ai} \"$@\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(bin.join(ai), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = h.ok("connect", "");
+    assert_eq!(out.matches("  connected").count(), 2, "{out}");
+    assert!(out.contains("paios unlock"));
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(log.contains("claude mcp add --scope user paios -- /"), "{log}");
+    assert!(log.contains("codex mcp add paios -- /") && log.contains(" mcp --client codex --vault /"), "{log}");
 }

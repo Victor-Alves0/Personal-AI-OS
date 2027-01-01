@@ -84,6 +84,14 @@ pub struct Vault {
     _lock: File,
 }
 
+/// Writes a private file whole, creating its folder if needed.
+pub fn replace_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        files::private_dir(dir)?;
+    }
+    files::replace(path, content)
+}
+
 /// The public identifier of a vault, readable without the password.
 pub fn id(root: &Path) -> Result<String> {
     Ok(Header::read(root)?.id)

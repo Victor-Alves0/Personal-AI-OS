@@ -96,6 +96,10 @@ impl Service {
     pub fn answer(&mut self, access: &Access, request: &Json) -> Answer {
         match request.get("op").and_then(Json::str).unwrap_or("") {
             "remember" => self.remember(access, request),
+            // Some AIs search for nothing to see what there is.
+            "search" if request.get("text").and_then(Json::str).is_some_and(|t| t.trim().is_empty()) => {
+                self.query(access, request)
+            }
             "search" => self.search(access, request),
             "read" => self.read(access, request),
             "query" => self.query(access, request),
@@ -165,10 +169,11 @@ impl Service {
     }
 
     fn read(&mut self, access: &Access, r: &Json) -> Answer {
-        let ids: Vec<&str> = match r.get("ids").and_then(Json::arr) {
-            Some(list) => list.iter().filter_map(Json::str).collect(),
-            None => need(r, "id")?.split([',', ' ']).filter(|s| !s.is_empty()).collect(),
-        };
+        let ids = list(r, "ids")?;
+        let ids: Vec<&str> = ids.iter().flat_map(|s| s.split([',', ' '])).filter(|s| !s.is_empty()).collect();
+        if ids.is_empty() {
+            return Err("missing ids".into());
+        }
         let from = number(r, "from")?.unwrap_or(0);
         let mut left = number(r, "max")?.unwrap_or(READ_BYTES).clamp(100, 1 << 20);
         let mut out = String::new();
@@ -214,7 +219,7 @@ impl Service {
 
     fn query(&mut self, access: &Access, r: &Json) -> Answer {
         let text = |k: &str| r.get(k).and_then(Json::str).map(String::from);
-        let conditions = list(r, "where").iter().map(|c| Condition::parse(c)).collect::<Result<_, _>>();
+        let conditions = list(r, "where")?.iter().map(|c| Condition::parse(c)).collect::<Result<_, _>>();
         let q = Query {
             filter: filter(r)?,
             conditions: conditions.map_err(|e| e.to_string())?,
@@ -343,8 +348,14 @@ fn number(r: &Json, k: &str) -> Result<Option<usize>, String> {
     }
 }
 
-fn list(r: &Json, k: &str) -> Vec<String> {
-    r.get(k).and_then(Json::arr).unwrap_or(&[]).iter().filter_map(Json::str).map(String::from).collect()
+/// A single text counts as a list of one.
+fn list(r: &Json, k: &str) -> Result<Vec<String>, String> {
+    let all = match r.get(k) {
+        None => Some(Vec::new()),
+        Some(Json::Str(s)) => Some(vec![s.clone()]),
+        Some(v) => v.arr().and_then(|a| a.iter().map(|v| v.str().map(String::from)).collect()),
+    };
+    all.ok_or_else(|| format!("bad {k}, use a list of texts"))
 }
 
 fn filter(r: &Json) -> Result<Filter, String> {
@@ -354,7 +365,7 @@ fn filter(r: &Json) -> Result<Filter, String> {
     };
     Ok(Filter {
         space: r.get("space").and_then(Json::str).map(String::from),
-        tags: list(r, "tags"),
+        tags: list(r, "tags")?,
         since: day("since")?,
         before: day("before")?,
     })

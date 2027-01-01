@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.2** · January 1, 2027 · Stages 1 to 3 built
+**Version 0.3** · January 1, 2027 · Stages 1 to 4 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -30,8 +30,8 @@ A single executable, `paios`, plays three roles:
 |---|---|---|---|
 | `paios unlock` | Asks for the password and starts the **core** | The vault is open | Built |
 | `paios search` and others | One-off command | The task lasts | Built |
-| `paios mcp` | **Bridge** between an AI and the core | The AI is open | Stage 4 |
-| Local HTTP | For the person's own programs | The vault is open | Stage 4 |
+| `paios mcp` | **Bridge** between an AI and the core | The AI is open | Built |
+| Local HTTP | For the person's own programs | The vault is open | Stage 7 |
 | `paios sync` | Copies the vault | The task lasts | Stage 5 |
 
 Claude Code and Codex already know how to start a program by command, so there is no service to install.
@@ -83,6 +83,24 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 | Size of the whole note shown | The AI knows the cost before reading |
 | `query` counts and adds | The AI does not read every record to do arithmetic |
 | Limits on every answer | No surprise of thousands of tokens |
+
+### Connecting an AI
+
+`paios connect` asks each AI it finds to register the bridge, with that AI's own command. For the others it prints the settings. Then, on every call:
+
+1. The AI starts `paios mcp --client NAME`, which stays open with it and holds no data.
+2. The bridge tells the core which AI it is. From then on that connection has only that AI's permissions.
+3. With the vault closed, the answer says to ask the person to open it. Nothing needs restarting afterwards.
+
+| Permission | Default | Changed with |
+|---|---|---|
+| Read | Every space | `--space NAME`, repeatable |
+| Write | Yes | `--read-only` |
+| Private notes | Never | `--private` |
+
+Locking, importing and exporting are never offered to an AI. Giving an AI more than it had requires a terminal, so that an AI cannot quietly do it by running the command. Permissions belong to each computer and are kept outside the vault.
+
+The bridge speaks the current version of MCP (2026-07-28) and the four before it. The five tools and their instructions take under 3,000 bytes, checked by a test, because every conversation pays for them.
 
 ## 5. The vault on disk
 
@@ -142,13 +160,14 @@ flowchart LR
 | Copy altered by others | Detected | Authenticated encryption and linked lines |
 | Copy replaced by an older one | In part | Each device remembers how far its own log went |
 | Web page trying to reach the local port | Yes | Requires the secret |
-| AI reading more than it should | Limited | Permissions per AI: the rules exist, the identification comes in stage 4 |
+| AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read` |
+| AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person |
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
 | Forgotten password | **No** | There is no back door |
 | The AI provider | **No** | What an AI reads goes to whoever runs it |
 
-The last one deserves attention: **the vault is local, but the answer to a search goes to that AI's company.** Hence notes can be marked `private`, to be handed only to clients allowed to see them. Until stage 4, every program that reaches the channel counts as the person.
+The last one deserves attention: **the vault is local, but the answer to a search goes to that AI's company.** Hence notes can be marked `private`, to be handed only to clients allowed to see them. A program that reaches the channel without saying it is an AI counts as the person.
 
 **Keys.** The password protects a random vault key, and that key protects the data. Changing the password does not encrypt everything again. Whoever has an old copy and the old password can still open it. If the password leaked, the vault key must change too, which is still to be built.
 
@@ -176,7 +195,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 
 | Extension | Enters through | Requires |
 |---|---|---|
-| New AI or program | MCP or HTTP | A credential |
+| New AI or program | MCP; later HTTP | `paios connect` |
 | New place for copies | Copy command | A folder |
 | Search by meaning | New index in `core` | Optional local model |
 | Writing with the vault closed | Inbox | Hybrid public key |
@@ -196,7 +215,7 @@ The interface will let people see, show and maintain their data. It stays outsid
 | **1. Foundation** | Builds and passes tests on Linux, Windows and macOS; format documented | Done |
 | **2. Vault** | Interrupting a write at any byte loses no confirmed record | Done |
 | **3. Memory** | The five operations work in the terminal | Done |
-| **4. AIs** | Claude Code and Codex read and write the same memory | Next |
-| **5. Copies and sync** | Vault restored on another computer, from each destination | |
+| **4. AIs** | Claude Code and Codex read and write the same memory | Done |
+| **5. Copies and sync** | Vault restored on another computer, from each destination | Next |
 | **6. Search by meaning** | Measured gain over the word search | Measured, not built |
-| **7. Interface** | To be defined | |
+| **7. Interface** | To be defined, with the local HTTP it needs | |

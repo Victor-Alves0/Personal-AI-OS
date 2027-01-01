@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod clients;
+mod connect;
+mod mcp;
 mod service;
 mod session;
 
@@ -23,6 +26,11 @@ paios: one memory for all your AIs
   paios status
   paios passwd                           change the password
 
+  paios connect [AI]...                  give the memory to Claude Code, Codex
+                [--read-only] [--space S]... [--private]
+  paios clients                          who is connected
+  paios disconnect AI
+
   paios remember TEXT|-  [--space S] [--tag T]... [--data K=V]...
                          [--until DATE] [--private] [--replaces ID]
   paios search TEXT      [--space S] [--tag T]... [--since DATE] [--before DATE]
@@ -40,6 +48,8 @@ Dates are YYYY-MM-DD, in UTC. The vault folder can be set with --vault or PAIOS_
 
 /// The vault is closed. Programs can tell it apart from other errors.
 const LOCKED: u8 = 3;
+
+const LOCKED_HINT: &str = "The vault is locked. Open it with: paios unlock";
 
 enum Fail {
     Usage(String),
@@ -79,7 +89,7 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         Err(Fail::Locked) => {
-            eprintln!("The vault is locked. Open it with: paios unlock");
+            eprintln!("{LOCKED_HINT}");
             ExitCode::from(LOCKED)
         }
         Err(Fail::Other(m)) => {
@@ -95,13 +105,24 @@ struct Place {
 }
 
 impl Place {
-    fn client(&self) -> Result<Client, Fail> {
+    /// The vault's folder on this machine.
+    fn private(&self) -> Result<PathBuf, Fail> {
+        self.exists()?;
+        Ok(self.state.join(paios_vault::id(&self.root).map_err(|e| e.to_string())?))
+    }
+
+    fn exists(&self) -> Result<(), Fail> {
         if !self.root.join("vault.json").exists() {
             return Err(Fail::Other(format!(
                 "There is no vault in {}. Create one with: paios init",
                 self.root.display()
             )));
         }
+        Ok(())
+    }
+
+    fn client(&self) -> Result<Client, Fail> {
+        self.exists()?;
         Client::connect(&self.root, &self.state)?.ok_or(Fail::Locked)
     }
 }
@@ -136,6 +157,17 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
                 Err(Fail::Locked) => Ok("locked".into()),
                 Err(e) => Err(e),
             }
+        }
+        "connect" => connect::connect(a, &place),
+        "disconnect" => connect::disconnect(a, &place),
+        "clients" => connect::list(a, &place),
+        "mcp" => {
+            let client = a.one("client").ok_or_else(|| Fail::Usage("mcp needs --client NAME".into()))?;
+            // AIs do not pass on every variable that the folder depends on.
+            let state = a.one("state").map_or(place.state, PathBuf::from);
+            a.end()?;
+            mcp::run(&place.root, &state, &client).map_err(io)?;
+            std::process::exit(0)
         }
         "remember" => remember(a, &place),
         "search" => {

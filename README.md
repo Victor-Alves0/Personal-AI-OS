@@ -2,7 +2,7 @@
 
 One memory for all your AIs, encrypted, on your own computer.
 
-**Status:** the core works from the terminal. Claude Code, Codex and other AIs cannot connect yet: that is the next stage. The code has had no independent security review, so **do not keep your only copy of anything here**.
+**Status:** Claude Code, Codex and any other AI that speaks MCP can share one memory. Copies and sync are the next stage. The code has had no independent security review, so **do not keep your only copy of anything here**.
 
 ## Principles
 
@@ -30,6 +30,26 @@ paios lock
 ```
 
 `paios help` lists everything. Nobody can recover a lost password.
+
+## Connect your AIs
+
+```sh
+paios connect              # finds Claude Code and Codex and sets them up
+```
+
+Or ask your AI: *"Install Personal AI OS from this repository and run `paios connect`."* The one thing it cannot do for you is the password: run `paios init` and `paios unlock` yourself, in your own terminal.
+
+Each AI has its own permissions. By default it reads and writes everything except notes marked `--private`.
+
+```sh
+paios connect codex --read-only --space work
+paios clients
+paios disconnect codex
+```
+
+For any other AI, `paios connect NAME` prints the settings to paste.
+
+> What an AI reads goes to the company that runs it. And an AI that can run commands on your computer can also run `paios` as if it were you, so these permissions are a guard rail, not a wall. See [security](docs/architecture/README.md#7-security).
 
 ## Measured
 

@@ -1,6 +1,7 @@
 //! The open vault. This process exists only between unlock and lock: closing
 //! is ending it, so no key can be left behind.
 
+use crate::clients::{Clients, OPERATIONS};
 use crate::service::{Service, envelope};
 use paios_core::Access;
 use paios_core::json::{Json, object};
@@ -34,6 +35,8 @@ impl Moment {
 struct Session {
     service: Mutex<Option<Service>>,
     listener: Listener,
+    /// The vault's folder on this machine.
+    dir: PathBuf,
     limits: Limits,
     began: Moment,
     used: Mutex<Moment>,
@@ -62,7 +65,18 @@ impl Session {
         std::process::exit(0)
     }
 
+    /// The permissions of an AI that says who it is.
+    fn client(&self, name: &str) -> Result<Access, String> {
+        let known = Clients::load(&self.dir)?.get(name).cloned();
+        known.ok_or_else(|| format!("{name} is not connected. Ask the person to run `paios connect {name}`"))
+    }
+
     fn serve(&self, mut c: Connection) {
+        // Whoever does not say it is an AI is the person. This keeps honest
+        // programs within their limits; it does not stop a malicious one,
+        // which could run any command the person can.
+        let mut access = Access::owner();
+        let mut is_client = false;
         while let Ok(Some(line)) = c.receive() {
             if self.remaining().is_zero() {
                 self.close(None);
@@ -70,6 +84,21 @@ impl Session {
             let answer = match Json::parse(&line) {
                 Err(e) => Err(e),
                 Ok(r) => match r.get("op").and_then(Json::str) {
+                    Some("client") if !is_client => {
+                        match self.client(r.get("name").and_then(Json::str).unwrap_or("")) {
+                            Ok(a) => {
+                                (access, is_client) = (a, true);
+                                Ok(String::new())
+                            }
+                            Err(e) => {
+                                let _ = c.send(&envelope(Err(e)));
+                                return;
+                            }
+                        }
+                    }
+                    op if is_client && !op.is_some_and(|op| OPERATIONS.contains(&op)) => {
+                        Err("not allowed: only the person can do this".into())
+                    }
                     Some("lock") => self.close(Some(&mut c)),
                     op => {
                         // Asking for the status is not using the vault.
@@ -78,7 +107,7 @@ impl Session {
                         }
                         let mut service = guard(&self.service);
                         let Some(s) = service.as_mut() else { return };
-                        let a = s.answer(&Access::owner(), &r);
+                        let a = s.answer(&access, &r);
                         drop(service);
                         if op == Some("status") { a.map(|a| format!("open, {a}\n{}", self.times())) } else { a }
                     }
@@ -99,21 +128,22 @@ impl Session {
 /// that it never shows up among the arguments.
 pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
     paios_platform::harden();
-    let begin = || -> Result<(Service, Listener), String> {
+    let begin = || -> Result<(Service, Listener, PathBuf), String> {
         let mut password = String::new();
         std::io::stdin().lock().read_line(&mut password).map_err(|e| e.to_string())?;
         let service = Service::open(root, state, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
         let mut bytes = password.into_bytes();
         paios_crypto::wipe(&mut bytes);
         let service = service.map_err(|e| e.to_string())?;
-        let listener = Listener::bind(&channel_dir(root, state)?, paios_platform::random).map_err(|e| e.to_string())?;
-        Ok((service, listener))
+        let dir = channel_dir(root, state)?;
+        let listener = Listener::bind(&dir, paios_platform::random).map_err(|e| e.to_string())?;
+        Ok((service, listener, dir))
     };
     let say = |a| {
         let mut out = std::io::stdout();
         let _ = writeln!(out, "{}", envelope(a)).and_then(|()| out.flush());
     };
-    let (service, listener) = match begin() {
+    let (service, listener, dir) = match begin() {
         Ok(x) => x,
         Err(e) => {
             say(Err(e));
@@ -122,8 +152,14 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
     };
     let status = service.status();
     let now = Moment::now();
-    let session =
-        Arc::new(Session { service: Mutex::new(Some(service)), listener, limits, began: now, used: Mutex::new(now) });
+    let session = Arc::new(Session {
+        service: Mutex::new(Some(service)),
+        listener,
+        dir,
+        limits,
+        began: now,
+        used: Mutex::new(now),
+    });
     let timer = session.clone();
     std::thread::spawn(move || {
         loop {
