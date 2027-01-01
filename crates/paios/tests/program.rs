@@ -9,12 +9,16 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(name: &str) -> Home {
+        let h = Home::empty(name);
+        assert!(h.ok("init --memory 19", "correct horse\n").contains("Vault created"));
+        h
+    }
+
+    fn empty(name: &str) -> Home {
         let p = std::env::temp_dir().join(format!("paios-e2e-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
-        let h = Home(p);
-        assert!(h.ok("init --memory 19", "correct horse\n").contains("Vault created"));
-        h
+        Home(p)
     }
 
     /// Exit code, output and errors.
@@ -271,4 +275,54 @@ fn when_it_locks_is_a_choice() {
     h.ok("lock", "");
     h.ok("unlock --idle 5m", "correct horse\n");
     assert!(h.ok("status", "").ends_with("locks after 5 min without use"));
+}
+
+#[test]
+fn two_computers_share_a_folder() {
+    let (a, b) = (Home::new("sync-a"), Home::empty("sync-b"));
+    let shared = a.0.join("cloud");
+    std::fs::create_dir_all(&shared).unwrap();
+    let folder = shared.to_str().unwrap();
+    assert!(a.ok("copies", "").contains("no copies yet"));
+    a.unlock();
+    let tea = id(&a.ok("remember Ana prefers tea", ""));
+    assert!(a.ok(&format!("copy {folder}"), "").contains("up to date"));
+
+    assert!(b.ok(&format!("restore {folder}"), "").contains("restored"));
+    assert!(b.unlock().starts_with("open, 1 memory"));
+    b.ok("remember Bruno prefers coffee", "");
+    assert!(b.ok("sync", "").contains("up to date"));
+    assert!(a.ok("sync", "").contains("up to date"));
+    assert!(a.ok("search Bruno", "").contains("coffee"));
+
+    // Closing copies by itself, and opening receives.
+    a.ok(&format!("remember --replaces {tea} Ana prefers water"), "");
+    a.ok("lock", "");
+    b.ok("lock", "");
+    b.unlock();
+    assert!(b.ok("search Ana prefers", "").contains("water"));
+    assert!(!b.ok("search Ana prefers", "").contains("tea"));
+    assert!(b.ok("status", "").starts_with("open, 2 memories\n"), "no conflict");
+
+    // A folder that goes away is reported and not created again.
+    std::fs::rename(&shared, a.0.join("unplugged")).unwrap();
+    assert!(b.ok("sync", "").contains("not available"));
+    assert!(!shared.exists());
+    b.ok("remember still works", "");
+    let listed = b.ok("copies", "");
+    b.ok(&format!("copy {} --off", listed.split(": ").next().unwrap()), "");
+    assert!(b.ok("sync", "").contains("no copies yet"));
+}
+
+#[test]
+fn a_forgotten_password() {
+    let h = Home::empty("recover");
+    let made = h.ok("init --memory 19", "correct horse\n");
+    let key = made.lines().find(|l| l.matches('-').count() == 7).unwrap().trim();
+    assert!(h.run(&["recover", "--memory", "19"], &format!("{}\nbattery staple\n", &key[1..])).2.contains("typing"));
+    h.ok("recover --memory 19", &format!("{key}\nbattery staple\n"));
+    h.ok("unlock", "battery staple\n");
+    assert_eq!(h.run(&["recovery"], "correct horse\n").2, "wrong password");
+    assert!(h.ok("recovery", "battery staple\n").contains("shown only now"));
+    assert!(h.run(&["recover"], &format!("{key}\nsome password\n")).2.contains("not for this vault"));
 }

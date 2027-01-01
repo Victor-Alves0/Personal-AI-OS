@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.3** · January 1, 2027 · Stages 1 to 4 built
+**Version 0.4** · January 1, 2027 · Stages 1 to 5 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -32,7 +32,7 @@ A single executable, `paios`, plays three roles:
 | `paios search` and others | One-off command | The task lasts | Built |
 | `paios mcp` | **Bridge** between an AI and the core | The AI is open | Built |
 | Local HTTP | For the person's own programs | The vault is open | Stage 7 |
-| `paios sync` | Copies the vault | The task lasts | Stage 5 |
+| `paios copy`, `paios sync` | Copies the vault to other folders | The vault is open | Built |
 
 Claude Code and Codex already know how to start a program by command, so there is no service to install.
 
@@ -51,7 +51,7 @@ Claude Code and Codex already know how to start a program by command, so there i
 - **A closed vault and a finished core are the same thing.** There is no "locked" core with forgotten keys.
 - It closes after 15 minutes without use, 8 hours in total, or by command. `paios config` changes or turns off either time. Time asleep counts.
 - **The password never goes through the AI.**
-- Copying does not need the vault open. Scheduling will use the system's own scheduler.
+- Copying happens while the vault is open. Closed, nothing changes, so there is nothing to copy.
 
 This revises [study 003](../research/003-hermes.md), which suggested a resident program over HTTP.
 
@@ -128,7 +128,27 @@ The details are in [vault format](vault-format.md).
 
 **Simultaneous edits.** If two devices change the same memory while apart, both versions are kept and the conflict is shown.
 
-**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Three limits: each device erases only its own files, when it next opens; old copies keep the memory until replaced; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
+**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Three limits: each device erases only its own files, when it next opens, and the copies follow; old copies keep the memory until replaced; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
+
+### Copies and sync
+
+`paios copy FOLDER` keeps an encrypted copy in a folder: a USB stick, a network disk, or a folder that Dropbox, Google Drive, Syncthing or another program already carries between computers. There is no server of ours. `paios restore FOLDER` brings the vault to another computer, and from then on both meet in that folder.
+
+The folder is checked when the vault opens, 20 seconds after something is saved, every 10 minutes, and when it closes. Every file of every device is compared:
+
+| Found | What happens |
+|---|---|
+| One side has more | The other receives the rest |
+| A file was rewritten to erase something forgotten | The rewritten one wins |
+| One side is damaged, the other whole and as complete | The damaged one is replaced; if it is ours, it is set aside first |
+| Both changed in ways that do not fit | **Neither is touched**, and the person is told |
+| The folder is not there | Reported, and never created again by mistake |
+| The password was changed on another device | The new password opens here too, and replaces the old one |
+
+- **Nothing from a copy is trusted before it decrypts** with the vault's key. A cloud that is broken into can delete or damage its copy, not the vault.
+- A file counts as copied only after being read back equal to the vault's.
+- If this computer went back in time, as when a disk image is restored, it notices in the copy and continues as a new device.
+- **A single synced folder is not a backup against everything.** Someone with access to an open vault can forget notes, and that reaches the copies. Keep also one that is usually disconnected.
 
 ## 6. Components
 
@@ -160,18 +180,19 @@ flowchart LR
 | Stolen computer or USB stick, vault closed | Yes | All encrypted; depends on a **strong password** |
 | Broken into or curious cloud | Yes | Only receives encrypted files |
 | Copy altered by others | Detected | Authenticated encryption and linked lines |
-| Copy replaced by an older one | In part | Each device remembers how far its own log went |
+| Copy replaced by an older one | In part | It is filled again from the vault; each device remembers how far its own log went |
 | Web page trying to reach the local port | Yes | Requires the secret |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read` |
 | AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
-| Forgotten password | **No** | There is no back door |
+| Forgotten password | Yes, with the recovery key | Kept on paper by the person. Without it there is no back door |
+| Recovery key found by someone | **No** | With a copy of the vault, it opens everything. `paios recovery` makes another |
 | The AI provider | **No** | What an AI reads goes to whoever runs it |
 
 The last one deserves attention: **the vault is local, but the answer to a search goes to that AI's company.** Hence notes can be marked `private`. A program that reaches the channel without saying it is an AI counts as the person.
 
-**Keys.** The password protects a random vault key, and that key protects the data. Changing the password does not encrypt everything again. Whoever has an old copy and the old password can still open it. If the password leaked, the vault key must change too, which is still to be built.
+**Keys.** The password protects a random vault key, and that key protects the data. The recovery key protects the same vault key a second time: 192 random bits, so nobody can guess it, not even with a quantum computer. It only serves to set a new password, and `paios recovery --off` removes it. Changing the password does not encrypt everything again. Whoever has an old copy and the old password can still open it. If the password leaked, the vault key must change too, which is still to be built.
 
 **Not reviewed.** No independent specialist has examined this code.
 
@@ -190,16 +211,17 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D9 | Extensions as separate programs | Code loaded into the core | A faulty extension cannot reach the keys | Not expected |
 | D10 | Ciphers copied into the repository | Dependency, or our own | Reviewed code without a dependency | A safety notice upstream |
 | D12 | Password for private notes | PIN; permission only | An AI that runs commands passes for the person | Hardware keys or fingerprint |
+| D13 | Recovery key on paper | Nothing; recovery through us or by e-mail | There is no account and no server, and people forget passwords | Keys split among trusted people |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
-**Still open:** the recovery key to print when creating the vault, and the final name of the command.
+**Still open:** the final name of the command.
 
 ## 9. Extensions
 
 | Extension | Enters through | Requires |
 |---|---|---|
 | New AI or program | MCP; later HTTP | `paios connect` |
-| New place for copies | Copy command | A folder |
+| New place for copies | `paios copy` | A folder |
 | Search by meaning | New index in `core` | Optional local model |
 | Writing with the vault closed | Inbox | Hybrid public key |
 | Attachments | New folder in the vault | Encryption in blocks |
@@ -218,7 +240,7 @@ The interface will let people see, show and maintain their data. It stays outsid
 | **1. Foundation** | Builds and passes tests on Linux, Windows and macOS; format documented | Done |
 | **2. Vault** | Interrupting a write at any byte loses no confirmed record | Done |
 | **3. Memory** | The five operations work in the terminal | Done |
-| **4. AIs** | Claude Code and Codex read and write the same memory | Done |
-| **5. Copies and sync** | Vault restored on another computer, from each destination | Next |
-| **6. Search by meaning** | Measured gain over the word search | Measured, not built |
+| **4. LLMs** | Claude Code and Codex read and write the same memory | Done |
+| **5. Copies and sync** | Vault restored on another computer, from each destination | Done |
+| **6. Search by meaning** | Measured gain over the word search | Next; measured, not built |
 | **7. Interface** | To be defined, with the local HTTP it needs | |

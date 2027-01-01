@@ -3,7 +3,7 @@
 use crate::args::duration;
 use crate::session::Limits;
 use paios_core::json::{Json, object};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FILE: &str = "settings.json";
@@ -19,6 +19,8 @@ pub fn limit(s: &str) -> Result<Duration, String> {
 pub struct Settings {
     pub idle: String,
     pub max: String,
+    /// Folders that receive an encrypted copy.
+    pub copies: Vec<PathBuf>,
 }
 
 impl Settings {
@@ -30,12 +32,16 @@ impl Settings {
             Err(e) => return Err(e.to_string()),
         };
         let get = |k: &str, default: &str| j.get(k).and_then(Json::str).unwrap_or(default).to_string();
-        Ok(Settings { idle: get("idle", "15m"), max: get("max", "8h") })
+        let copies = j.get("copies").and_then(Json::arr).unwrap_or(&[]);
+        let copies = copies.iter().filter_map(|c| c.str().map(PathBuf::from)).collect();
+        Ok(Settings { idle: get("idle", "15m"), max: get("max", "8h"), copies })
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         self.limits()?;
-        let j = object([("idle", self.idle.as_str().into()), ("max", self.max.as_str().into())]);
+        let copies = self.copies.iter().map(|c| c.to_str().map(Json::from)).collect::<Option<Vec<_>>>();
+        let copies = Json::Arr(copies.ok_or("the folder of a copy must have a valid UTF-8 name")?);
+        let j = object([("idle", self.idle.as_str().into()), ("max", self.max.as_str().into()), ("copies", copies)]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
     }
 

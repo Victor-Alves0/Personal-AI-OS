@@ -2,7 +2,7 @@
 
 One memory for all your AIs, encrypted, on your own computer.
 
-**Status:** Claude Code, Codex, Gemini, DeepSeek and any other AI that speaks MCP can share one memory. Copies and sync are the next stage. The code has had no independent security review, so **do not keep your only copy of anything here**.
+**Status:** Claude Code, Codex, Gemini, DeepSeek and any other AI that speaks MCP can share one memory, with encrypted copies and sync through any folder. The code has had no independent security review, so **do not keep your only copy of anything here**.
 
 ## Principles
 
@@ -18,7 +18,7 @@ Needs [Rust](https://rustup.rs) 1.91 or newer.
 ```sh
 cargo install --path crates/paios
 
-paios init                 # creates the vault and asks for a password
+paios init                 # asks for a password, and shows a recovery key
 paios unlock               # opens it; by default closes after 15 idle minutes
 
 paios remember "Ana is allergic to peanuts" --tag person
@@ -29,7 +29,9 @@ paios query --space money --sum amount --by category
 paios lock
 ```
 
-`paios help` lists everything. Nobody can recover a lost password.
+`paios help` lists everything.
+
+**Forgot the password?** `paios recover` sets a new one with the recovery key, which is shown only once: write it on paper. `paios recovery` makes another and cancels the one before. Without the password and without the key, nobody can open the vault.
 
 ## Connect your AIs
 
@@ -79,6 +81,17 @@ With `never` in both, the vault stays open until `paios lock` or until the compu
 
 > What an AI reads goes to the company that runs it. And an AI that can run commands on your computer can also run `paios` as if it were you: only private notes are protected from that. See [security](docs/architecture/README.md#7-security).
 
+## Copies and other computers
+
+```sh
+paios copy ~/Dropbox/memory      # or a USB stick, a network disk, Google Drive, Syncthing...
+paios copies                     # how each one is
+
+paios restore ~/Dropbox/memory   # on the other computer
+```
+
+The copies are encrypted and need the same password. They update by themselves while the vault is open, in both directions. Repeat `paios copy` for as many folders as you want: two are better than one, and one of them should usually be disconnected.
+
 ## Measured
 
 50,000 real texts in five languages, 40 MB, on a 4-core laptop:
@@ -88,6 +101,8 @@ With `never` in both, the vault stays open until `paios lock` or until the compu
 | Search | 2 ms (median) |
 | Save, confirmed on disk | 4 to 15 ms |
 | Open the vault | 2.8 s, of which 0.8 s protect the password |
+| First copy of everything | 1.9 s |
+| Checking an up-to-date copy | 32 ms |
 | Memory while open | 241 MB |
 | Program size | under 1 MB |
 

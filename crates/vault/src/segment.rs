@@ -103,10 +103,12 @@ impl Writer {
 pub struct Segment {
     pub records: Vec<(u64, Vec<u8>)>,
     pub problems: Vec<String>,
+    /// How many times the file was rewritten.
+    pub revision: u64,
     context: Vec<u8>,
     previous: Tag,
     /// Size up to the end of the last healthy line.
-    healthy: u64,
+    pub healthy: u64,
     /// What comes after it, if anything.
     tail: Tail,
 }
@@ -143,9 +145,19 @@ fn read_line(key: &Key, context: &mut [u8], line: &str) -> Line {
 }
 
 /// Reads everything that can be read.
-pub fn read(path: &Path, key: &Key, header: &str) -> std::result::Result<Segment, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+pub fn read(path: &Path, key: &Key, header: &dyn Fn(u64) -> String) -> std::result::Result<Segment, String> {
+    parse(&std::fs::read(path).map_err(|e| e.to_string())?, key, header)
+}
+
+/// `header` gives the first line that a file in this place must have, for each
+/// revision.
+pub fn parse(bytes: &[u8], key: &Key, header: &dyn Fn(u64) -> String) -> std::result::Result<Segment, String> {
+    let end = bytes.iter().position(|b| *b == b'\n');
+    let first = end.and_then(|n| Json::parse(std::str::from_utf8(&bytes[..n]).ok()?).ok());
+    let revision = first.and_then(|j| j.get("rev")?.int()).unwrap_or(0);
+    let header = &header(revision);
     let mut s = Segment {
+        revision,
         records: Vec::new(),
         problems: Vec::new(),
         context: context(header, 0),
@@ -153,9 +165,9 @@ pub fn read(path: &Path, key: &Key, header: &str) -> std::result::Result<Segment
         healthy: 0,
         tail: Tail::Clean,
     };
-    let Some(first) = bytes.iter().position(|b| *b == b'\n') else {
+    let Some(first) = end else {
         // Interrupted at birth: no record was ever confirmed here.
-        return if header.as_bytes().starts_with(&bytes) {
+        return if header.as_bytes().starts_with(bytes) {
             s.tail = Tail::Cut;
             Ok(s)
         } else {

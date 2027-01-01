@@ -3,15 +3,16 @@
 
 use crate::clients::{Clients, OPERATIONS};
 use crate::service::{Service, envelope};
-use crate::settings::NEVER;
+use crate::settings::{NEVER, Settings};
 use paios_core::Access;
 use paios_core::json::{Json, object};
 use paios_platform::channel::{self, Connection, Listener};
+use paios_vault::{Copier, Seen};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 pub struct Limits {
@@ -44,7 +45,24 @@ struct Session {
     allowed: Mutex<HashMap<String, (Moment, Duration)>>,
     began: Moment,
     used: Mutex<Moment>,
+    copier: Copier,
+    /// One pass over the copies at a time.
+    copying: Mutex<Copying>,
+    /// Something was written and is not in the copies yet.
+    changed: (Mutex<bool>, Condvar),
 }
+
+#[derive(Default)]
+struct Copying {
+    seen: HashMap<PathBuf, Seen>,
+    /// How the last pass went, for each folder.
+    last: Vec<(PathBuf, Result<u64, String>)>,
+}
+
+/// Waits this long after a note, to copy several at once.
+const SETTLE: Duration = Duration::from_secs(20);
+/// Looks this often for what other devices wrote.
+const LOOK: Duration = Duration::from_secs(600);
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic aborts the process, so nobody leaves a lock half done.
@@ -60,13 +78,71 @@ impl Session {
     /// Ends everything. `last` goes to whoever asked, once it is done.
     fn close(&self, last: Option<&mut Connection>) -> ! {
         self.listener.remove();
-        if let Some(s) = guard(&self.service).take() {
-            s.close();
+        let service = guard(&self.service).take();
+        if let Some(mut s) = service {
+            s.finish();
+            // Still holding the vault, so that nobody opens it meanwhile.
+            self.copy();
+            drop(s);
         }
         if let Some(c) = last {
             let _ = c.send(&envelope(Ok("locked".into())));
         }
         std::process::exit(0)
+    }
+
+    /// Makes the copies equal to the vault and receives what is new in them.
+    fn copy(&self) -> String {
+        let mut state = guard(&self.copying);
+        *guard(&self.changed.0) = false;
+        let folders = Settings::load(&self.dir).map(|s| s.copies).unwrap_or_default();
+        let mut last = Vec::new();
+        for folder in folders {
+            let seen = state.seen.entry(folder.clone()).or_default();
+            // Nobody writes to the vault while one of its files is read.
+            let read = |p: &Path| {
+                let _quiet = guard(&self.service);
+                std::fs::read(p)
+            };
+            let result = match self.copier.run(&folder, false, seen, &read) {
+                Ok(r) => {
+                    if let (false, Some(s)) = (r.received.is_empty(), guard(&self.service).as_mut()) {
+                        s.receive(r.received);
+                    }
+                    if r.problems.is_empty() { Ok(now()) } else { Err(r.problems.join("; ")) }
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            last.push((folder, result));
+        }
+        state.last = last;
+        drop(state);
+        self.copies()
+    }
+
+    /// One line per copy.
+    fn copies(&self) -> String {
+        let line = |(folder, result): &(PathBuf, Result<u64, String>)| match result {
+            Ok(at) => {
+                let ago = span(Duration::from_secs(now().saturating_sub(*at)));
+                format!("{}: up to date, checked {ago} ago", folder.display())
+            }
+            Err(e) => format!("{}: {e}", folder.display()),
+        };
+        guard(&self.copying).last.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Copies soon after each change, and looks for news now and then.
+    fn keep_copies(&self) {
+        loop {
+            self.copy();
+            let (flag, bell) = &self.changed;
+            let waiting = bell.wait_timeout_while(guard(flag), LOOK, |changed| !*changed);
+            let changed = waiting.map(|(f, _)| *f).unwrap_or(false);
+            if changed {
+                std::thread::sleep(SETTLE);
+            }
+        }
     }
 
     fn check(&self, password: &str) -> Result<(), String> {
@@ -137,6 +213,8 @@ impl Session {
                         Err("not allowed: only the person can do this".into())
                     }
                     Some("allow") => self.allow(&r),
+                    Some("sync") => Ok(self.copy()),
+                    Some("copies") => Ok(self.copies()),
                     Some("lock") => self.close(Some(&mut c)),
                     op => {
                         // Asking for the status is not using the vault.
@@ -147,6 +225,10 @@ impl Session {
                             let mut service = guard(&self.service);
                             service.as_mut().ok_or("locked")?.answer(&access, &r)
                         });
+                        if a.is_ok() && matches!(op, Some("remember" | "forget" | "import")) {
+                            *guard(&self.changed.0) = true;
+                            self.changed.1.notify_one();
+                        }
                         if op == Some("status") { a.map(|a| format!("open, {a}\n{}", self.times())) } else { a }
                     }
                 },
@@ -167,6 +249,10 @@ impl Session {
     }
 }
 
+fn now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 /// Rounded up, in the largest unit that fits.
 fn span(d: Duration) -> String {
     match d.as_secs() {
@@ -184,11 +270,13 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
     let begin = || -> Result<(Service, Listener, PathBuf), String> {
         let mut password = String::new();
         std::io::stdin().lock().read_line(&mut password).map_err(|e| e.to_string())?;
-        let service = Service::open(root, state, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
+        let dir = channel_dir(root, state)?;
+        let copies = Settings::load(&dir)?.copies;
+        let service =
+            Service::open(root, state, &copies, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
         let mut bytes = password.into_bytes();
         paios_crypto::wipe(&mut bytes);
         let service = service.map_err(|e| e.to_string())?;
-        let dir = channel_dir(root, state)?;
         let listener = Listener::bind(&dir, paios_platform::random).map_err(|e| e.to_string())?;
         Ok((service, listener, dir))
     };
@@ -205,6 +293,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
     };
     let status = service.status();
     let now = Moment::now();
+    let copier = service.copier();
     let session = Arc::new(Session {
         service: Mutex::new(Some(service)),
         listener,
@@ -213,6 +302,9 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         allowed: Mutex::default(),
         began: now,
         used: Mutex::new(now),
+        copier,
+        copying: Mutex::default(),
+        changed: Default::default(),
     });
     let timer = session.clone();
     std::thread::spawn(move || {
@@ -226,6 +318,8 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
             std::thread::sleep(left.min(Duration::from_secs(60)));
         }
     });
+    let copies = session.clone();
+    std::thread::spawn(move || copies.keep_copies());
     say(Ok(status));
     loop {
         if let Ok(Some(c)) = session.listener.accept() {

@@ -32,6 +32,22 @@ Binary values are base64, standard alphabet, **without padding**. Integers insid
 
 Changing any of these fields makes step 2 fail. Changing the password rewrites only this file.
 
+After the first change of password or recovery key there is also `"rev":n`, the number of changes, and the context ends with a space and that number. Between two copies, the greater is the newer.
+
+### Recovery key
+
+Optional, at the end of `vault.json`:
+
+```json
+"recovery":{"seal":"…","key":"…","check":"…"}
+```
+
+On paper it is 40 letters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, in groups of five: 24 random bytes, and the first byte of `H(secret, 32)` to catch mistakes. `O` reads as `0`, `I` and `L` as `1`.
+
+- `lock = H(secret, "recovery", 32)`
+- `vault key = open(lock, seal, "paios recovery 1 <vault>", key)`
+- `check = H(H(vault key, "recovery check", 32), seal ‖ key, 16)` shows, when opening with the password, that this part is undamaged.
+
 **Without `vault.json`, not even the right password opens the vault.** Every copy must include it.
 
 ## Log files
@@ -41,6 +57,8 @@ The first line identifies the file and is not encrypted:
 ```json
 {"paios":1,"vault":"<32 hex>","device":"<16 hex>","segment":1,"cipher":"blake2b-chacha20poly1305"}
 ```
+
+When a file is rewritten to leave out what was forgotten, `"rev":n` comes last in this line and grows by one. Between two healthy copies of a file, the greater `rev` is the newer; with the same `rev`, the longer.
 
 Each following line is a record:
 
