@@ -29,7 +29,7 @@ impl Access {
     fn space(&self, s: &str) -> bool {
         self.spaces.as_ref().is_none_or(|list| list.iter().any(|x| x == s))
     }
-    fn sees(&self, n: &Note) -> bool {
+    pub fn sees(&self, n: &Note) -> bool {
         (self.private || !n.private) && self.space(&n.space)
     }
 }
@@ -98,6 +98,8 @@ pub struct Store {
     /// devices, and both are kept until someone decides.
     heads: BTreeMap<Id, Vec<u32>>,
     forgotten: HashSet<Id>,
+    /// Those to erase from the versions in the copies too.
+    erased: HashSet<Id>,
     /// Versions replaced before they arrived, as may happen between devices.
     outdated: HashSet<VersionId>,
     /// Live notes by the hash of their text, to avoid duplicates.
@@ -149,8 +151,11 @@ impl Store {
     fn place(&mut self, version: VersionId, event: Event) -> Vec<u32> {
         self.clock = self.clock.max(event.clock);
         let gone: Vec<u32> = match event.body {
-            Body::Forget { id } => {
+            Body::Forget { id, everywhere } => {
                 self.forgotten.insert(id);
+                if everywhere {
+                    self.erased.insert(id);
+                }
                 self.heads.remove(&id).unwrap_or_default()
             }
             Body::Put { id, .. } if self.forgotten.contains(&id) => Vec::new(),
@@ -240,12 +245,24 @@ impl Store {
         list.iter().map(|d| &self.docs[*d as usize]).find(|d| d.note == *note).map(|d| d.id)
     }
 
-    pub fn plan_forget(&self, access: &Access, prefix: &str, now: u64) -> Result<Event> {
+    /// With `everywhere`, also what was already forgotten.
+    pub fn plan_forget(&self, access: &Access, prefix: &str, everywhere: bool, now: u64) -> Result<Event> {
         if !access.write {
             return Err(Error::Denied("this client is read-only"));
         }
-        let id = self.resolve(access, prefix)?;
-        Ok(self.event(access, now, Body::Forget { id }))
+        let id = match self.resolve(access, prefix) {
+            Err(Error::NotFound(name)) if everywhere => {
+                let (low, high) = Id::range(prefix).ok_or_else(|| Error::NotFound(name.clone()))?;
+                let mut old = self.forgotten.iter().filter(|id| (low..=high).contains(id));
+                match (old.next(), old.next()) {
+                    (Some(id), None) => *id,
+                    (None, _) => return Err(Error::NotFound(name)),
+                    _ => return Err(Error::Ambiguous(prefix.into())),
+                }
+            }
+            other => other?,
+        };
+        Ok(self.event(access, now, Body::Forget { id, everywhere }))
     }
 
     /// The memory whose identifier begins with `prefix`. A memory the client
@@ -312,6 +329,14 @@ impl Store {
 
     pub fn is_forgotten(&self, id: &Id) -> bool {
         self.forgotten.contains(id)
+    }
+    /// What must leave the versions in the copies too.
+    pub fn erased(&self) -> &HashSet<Id> {
+        &self.erased
+    }
+    /// Whether it exists now, even if the client may not see it.
+    pub fn contains(&self, id: &Id) -> bool {
+        self.heads.contains_key(id)
     }
     pub fn len(&self) -> usize {
         self.heads.len()
@@ -381,11 +406,17 @@ mod tests {
         assert_eq!(b.put(&me, note("lives in Rome"), Some(&short)).unwrap(), id);
         assert!(b.find(&me, "Paris").is_empty());
         assert_eq!(b.find(&me, "Rome"), ["lives in Rome"]);
-        let e = b.store.plan_forget(&me, &short, 1).unwrap();
+        let e = b.store.plan_forget(&me, &short, false, 1).unwrap();
         b.write(e);
         assert!(b.find(&me, "Rome").is_empty());
         assert!(matches!(b.store.read(&me, &short), Err(Error::NotFound(_))));
         assert!(b.put(&me, note("lives in Paris"), None).is_ok());
+        // Already forgotten, it can still be sent away from everywhere.
+        assert!(b.store.erased().is_empty());
+        assert!(b.store.plan_forget(&me, &short, false, 1).is_err());
+        let e = b.store.plan_forget(&me, &short, true, 1).unwrap();
+        b.write(e);
+        assert!(b.store.erased().contains(&id));
     }
 
     #[test]
@@ -398,7 +429,7 @@ mod tests {
         assert_eq!(b.find(&ai, "salary"), ["salary table"]);
         for id in [secret, home] {
             assert!(matches!(b.store.read(&ai, &id.text()), Err(Error::NotFound(_))));
-            assert!(matches!(b.store.plan_forget(&ai, &id.text(), 1), Err(Error::NotFound(_))));
+            assert!(matches!(b.store.plan_forget(&ai, &id.text(), false, 1), Err(Error::NotFound(_))));
             let work = Note { space: "work".into(), ..note("x") };
             assert!(matches!(b.put(&ai, work, Some(&id.text())), Err(Error::NotFound(_))));
         }
@@ -469,7 +500,7 @@ mod tests {
         // Forgetting wins over an edit made elsewhere at the same time.
         let mut s = Store::default();
         let mut all = events.clone();
-        all.push((v(2, 2), Event { clock: 3, at: 3, by: "x".into(), body: Body::Forget { id } }));
+        all.push((v(2, 2), Event { clock: 3, at: 3, by: "x".into(), body: Body::Forget { id, everywhere: false } }));
         all.push((v(1, 9), put(4, vec![v(1, 2)], "late edit")));
         s.load(all);
         assert!(s.is_empty());

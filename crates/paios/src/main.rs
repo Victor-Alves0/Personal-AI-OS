@@ -41,7 +41,10 @@ paios: one memory for all your AIs
                                          what other devices put in it
   paios copies                           where they are and how they are
   paios sync                             update them now
-  paios restore FOLDER                   bring the vault from a copy
+  paios versions                         the days kept in the copies. search, read,
+                                         query and restore take one with --at DATE
+  paios config versions 7/4/12           how many days, weeks and months, or off
+  paios restore FOLDER   [--at DATE]     bring the vault from a copy
   paios trust                            accept the vault that is in the folder
                                          now, after the warning that it is not yours
 
@@ -53,7 +56,10 @@ paios: one memory for all your AIs
   paios query            [--space S] [--tag T]... [--since DATE] [--before DATE]
                          [--where K=V]... [--count] [--sum K]
                          [--by K|tag|space|month|year] [--limit 20]
-  paios forget ID
+  paios forget ID        [--everywhere]  also from the earlier versions of the copies
+  paios history ID       [N]             the versions of a note, or one of them
+  paios revert ID        N | --at DATE   take a note back to one of them, even if
+                                         it was forgotten since
 
   paios import FILE|-    one JSON note per line: {\"text\":\"...\"}
   paios export           the same format, NOT encrypted, to the output
@@ -221,6 +227,44 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             Ok(if report.is_empty() { NO_COPIES.into() } else { report })
         }
         "restore" => restore(a, &place),
+        "versions" => {
+            a.end()?;
+            let folders = Settings::load(&place.private()?)?.copies;
+            let days = |f: &PathBuf| match paios_vault::versions(f) {
+                Ok(days) if days.is_empty() => format!("{}: none yet", f.display()),
+                Ok(days) => format!("{}: {}", f.display(), days.join(" ")),
+                Err(e) => format!("{}: {e}", f.display()),
+            };
+            Ok(if folders.is_empty() {
+                NO_COPIES.into()
+            } else {
+                folders.iter().map(days).collect::<Vec<_>>().join("\n")
+            })
+        }
+        "history" => {
+            let private = a.flag("private");
+            let mut words = std::mem::take(&mut a.rest).into_iter();
+            let id = words.next().ok_or_else(|| Fail::Usage("history of which memory?".into()))?;
+            let mut f = vec![("id".into(), id.into())];
+            f.extend(words.next().map(|n| version(&n)).transpose()?);
+            a.rest = words.collect();
+            a.end()?;
+            Ok(ask(&place, "history", f, private)?)
+        }
+        "revert" => {
+            let (private, at) = (a.flag("private"), at(&mut a));
+            let mut words = std::mem::take(&mut a.rest).into_iter();
+            let (id, n) = (words.next(), words.next());
+            a.rest = words.collect();
+            a.end()?;
+            let mut f = match (id, &n, at.is_none()) {
+                (Some(id), Some(n), true) => vec![("id".into(), id.into()), version(n)?],
+                (Some(id), None, false) => vec![("id".into(), id.into())],
+                _ => return Err(Fail::Usage("revert takes an ID, and a version or --at DATE".into())),
+            };
+            f.extend(at);
+            Ok(ask(&place, "revert", f, private)?)
+        }
         "trust" => {
             a.end()?;
             place.exists()?;
@@ -243,6 +287,7 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         "remember" => remember(a, &place),
         "search" => {
             let mut f = filters(&mut a);
+            f.extend(at(&mut a));
             f.extend(a.numbers(&["limit", "excerpt"])?);
             let private = a.flag("private");
             f.push(("text".into(), a.text()?.into()));
@@ -251,6 +296,7 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         }
         "read" => {
             let mut f = a.numbers(&["from", "max"])?;
+            f.extend(at(&mut a));
             let private = a.flag("private");
             let ids = std::mem::take(&mut a.rest);
             if ids.is_empty() {
@@ -262,6 +308,7 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         }
         "query" => {
             let mut f = filters(&mut a);
+            f.extend(at(&mut a));
             f.extend(a.numbers(&["limit"])?);
             let private = a.flag("private");
             f.push(("where".into(), a.many("where")));
@@ -273,9 +320,10 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             Ok(ask(&place, "query", f, private)?)
         }
         "forget" => {
-            let (id, private) = (a.text()?, a.flag("private"));
+            let (id, private, everywhere) = (a.text()?, a.flag("private"), a.flag("everywhere"));
             a.end()?;
-            Ok(ask(&place, "forget", vec![("id".into(), id.into())], private)?)
+            let f = vec![("id".into(), id.into()), ("everywhere".into(), everywhere.into())];
+            Ok(ask(&place, "forget", f, private)?)
         }
         "import" => import(a, &place),
         "export" => {
@@ -302,6 +350,16 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
     }
 }
 
+/// The day asked for, if any.
+fn at(a: &mut Args) -> Option<(String, Json)> {
+    a.one("at").map(|day| ("at".into(), day.into()))
+}
+
+fn version(n: &str) -> Result<(String, Json), Fail> {
+    let n: u32 = n.parse().map_err(|_| Fail::Usage("the version is a number, see: paios history ID".into()))?;
+    Ok(("version".into(), u64::from(n).into()))
+}
+
 fn password() -> Result<(String, Json), Fail> {
     let p = paios_platform::password("Password").map_err(|e| Fail::Other(e.to_string()))?;
     Ok(("password".into(), p.into()))
@@ -324,7 +382,12 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         [] => return Ok(s.to_string()),
         [name, value] if name == "idle" => s.idle = value.clone(),
         [name, value] if name == "max" => s.max = value.clone(),
-        _ => return Err(Fail::Usage("config takes idle or max, and a time".into())),
+        [name, value] if name == "versions" => {
+            s.versions = value.clone();
+            s.save(&dir).map_err(Fail::Usage)?;
+            return Ok(s.to_string());
+        }
+        _ => return Err(Fail::Usage("config takes idle, max or versions, and a value".into())),
     }
     s.save(&dir).map_err(Fail::Usage)?;
     Ok(format!("{s}\nvalid from the next unlock"))
@@ -359,14 +422,16 @@ fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
 }
 
 fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
+    let day = a.one("at");
     let folder = PathBuf::from(a.text()?);
     a.end()?;
     let paios_vault::Restored { folder, code, at } =
-        paios_vault::restore(&folder, &place.root).map_err(|e| e.to_string())?;
-    // From now on, both computers meet in that folder.
+        paios_vault::restore(&folder, &place.root, day.as_deref()).map_err(|e| e.to_string())?;
+    // From now on, both computers meet in that folder. Except for an earlier
+    // state, which would receive everything since.
     let dir = place.private()?;
     let mut s = Settings::load(&dir)?;
-    if !s.copies.contains(&folder) {
+    if day.is_none() && !s.copies.contains(&folder) {
         s.copies.push(folder);
         s.save(&dir)?;
     }

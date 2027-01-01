@@ -9,8 +9,10 @@ mod files;
 mod owner;
 mod recovery;
 mod segment;
+mod versions;
 
-pub use copies::{Copier, Report, Restored, Seen, prepare_copy, restore};
+pub use copies::{Copier, Report, Restored, Rules, Seen, prepare_copy, restore};
+pub use versions::{Retention, versions};
 
 use owner::{Known, Seal, fingerprint};
 use paios_core::json::{Json, object};
@@ -19,6 +21,7 @@ use paios_crypto::{self as crypto, Key, PasswordCost, SALT};
 use recovery::Recovery;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const FORMAT: u64 = 2;
 const HEADER: &str = "vault.json";
@@ -90,7 +93,7 @@ pub struct Vault {
     id: String,
     /// Encrypts the records. The vault key itself is not kept.
     records_key: Key,
-    owner: Owner,
+    owner: Arc<Owner>,
     device: u64,
     /// The greatest number ever given, also to records erased since.
     seq: u64,
@@ -426,7 +429,7 @@ impl Vault {
             state,
             id: header.id.clone(),
             records_key: key.derive(b"records"),
-            owner,
+            owner: Arc::new(owner),
             device: 0,
             seq: 0,
             kept: 0,
@@ -440,9 +443,12 @@ impl Vault {
         let known = vault.known_device();
         let mut behind = false;
         let copier = Copier { device: known.as_ref().map_or(0, |k| k.device), ..vault.copier() };
+        // Nothing is written in the copies while opening.
+        let rules =
+            Rules { read: &|p| std::fs::read(p), erased: &|_| false, erasures: 0, retention: Retention::NONE, now: 0 };
         for folder in copies {
             // One that is missing now will be tried again later, and reported.
-            if let Ok(r) = copier.run(folder, true, &mut Seen::default(), &|p| std::fs::read(p)) {
+            if let Ok(r) = copier.run(folder, true, &mut Seen::default(), &rules) {
                 behind |= r.behind;
             }
         }
@@ -528,8 +534,14 @@ impl Vault {
     /// What keeps the copies up to date, apart from the vault.
     pub fn copier(&self) -> Copier {
         let key = Key::new(*self.records_key.expose());
-        let owner = self.owner.public().to_vec();
-        Copier { root: self.root.clone(), id: self.id.clone(), key, owner, device: self.device }
+        Copier {
+            root: self.root.clone(),
+            id: self.id.clone(),
+            key,
+            owner: self.owner.clone(),
+            device: self.device,
+            random: self.random,
+        }
     }
 
     /// Declares, signed, how far this device has written. `now` in seconds.
@@ -544,6 +556,18 @@ impl Vault {
         files::replace(&self.folder().join(owner::SEAL), text.as_bytes())?;
         self.sealed = Some(seal);
         Ok(())
+    }
+
+    /// Every record again, with the ones replaced since, from the disk.
+    pub fn records(&self) -> Result<Vec<Record>> {
+        let mut all = Vec::new();
+        for (device, number, path) in files::segments(&self.root.join("log"), &mut Vec::new())? {
+            let line = |rev| header_line(&self.id, device, number, rev);
+            if let Ok(s) = segment::read(&path, &self.records_key, &line) {
+                all.extend(s.records.into_iter().map(|(seq, data)| Record { device, seq, data }));
+            }
+        }
+        Ok(all)
     }
 
     fn folder(&self) -> PathBuf {

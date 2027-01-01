@@ -128,7 +128,7 @@ The details are in [vault format](vault-format.md).
 
 **Simultaneous edits.** If two devices change the same memory while apart, both versions are kept and the conflict is shown.
 
-**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Three limits: each device erases only its own files, when it next opens, and the copies follow; old copies keep the memory until replaced; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
+**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Four limits: each device erases only its own files, when it next opens, and the copies follow; the earlier versions in the copies keep the memory until they expire, unless it is forgotten with `--everywhere`; copies that are not connected keep it until they are; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
 
 ### Copies and sync
 
@@ -149,6 +149,24 @@ The folder is checked when the vault opens, 20 seconds after something is saved,
 - A file counts as copied only after being read back equal to the vault's.
 - If this computer went back in time, as when a disk image is restored, it notices in the copy and continues as a new device.
 - **A single synced folder is not a backup against everything.** Someone with access to an open vault can forget notes, and that reaches the copies. Keep also one that is usually disconnected.
+
+### Versions
+
+Two ways back, for two kinds of mistake:
+
+| Mistake | Way back | Where it is |
+|---|---|---|
+| A note was changed for the worse | `paios history`, `paios revert ID N` | In the vault, which never edits in place |
+| A note was forgotten, or much went wrong at once | `--at DATE` in `search`, `read`, `query`, `revert` and `restore` | In each copy |
+
+- **A version is a list, not a copy.** The files only grow, so an earlier state is how far each one went. It takes a few kilobytes, signed by the owner.
+- Only files rewritten by `forget` take space: the one before is set aside while a version needs it.
+- The first update of each day makes one. 7 days, 4 weeks and 12 months are kept, and `paios config versions` changes that.
+- `forget --everywhere` rewrites also the files set aside, in every copy, as soon as each is reachable.
+- An AI cannot use versions through the bridge, and private notes still ask for the password.
+- `restore --at` does not connect the vault to that folder, or it would receive at once everything written since.
+
+They protect from mistakes, not from whoever can delete the files of the copy.
 
 ### Whose vault it is
 
@@ -226,6 +244,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D10 | Ciphers copied into the repository | Dependency, or our own | Reviewed code without a dependency | A safety notice upstream |
 | D12 | Password for private notes | PIN; permission only | An AI that runs commands passes for the person | Hardware keys or fingerprint |
 | D13 | Recovery key on paper | Nothing; recovery through us or by e-mail | There is no account and no server, and people forget passwords | Keys split among trusted people |
+| D15 | Versions as signed lists in the copies | Whole copies by date; versions in the vault | Almost no space, and a small vault | Notes are edited so much that the log grows too large |
 | D14 | One signature of the owner, derived from the vault key | One key per computer; no signature | Nothing more to store or lose, and every computer is the same person | People share a vault |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 

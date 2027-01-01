@@ -5,19 +5,22 @@
 
 use crate::owner::{self, Seal};
 use crate::segment::{self, Segment};
-use crate::{Error, HEADER, Header, Key, Record, Result, files, header_line};
+use crate::versions::{self, Retention};
+use crate::{Error, HEADER, Header, Key, Random, Record, Result, files, header_line};
+use paios_crypto::owner::Owner;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Used when the chosen folder already has other things in it.
 const SUBFOLDER: &str = "paios-vault";
 
-type Stamp = Option<(u64, SystemTime)>;
+pub(crate) type Stamp = Option<(u64, SystemTime)>;
 
 /// Files that were equal the last time, so as not to read them again.
 #[derive(Default)]
-pub struct Seen(HashMap<PathBuf, (Stamp, Stamp)>);
+pub struct Seen(pub(crate) HashMap<PathBuf, (Stamp, Stamp)>);
 
 #[derive(Default)]
 pub struct Report {
@@ -36,9 +39,22 @@ pub struct Copier {
     pub(crate) root: PathBuf,
     pub(crate) id: String,
     pub(crate) key: Key,
-    /// Public keys of the owner.
-    pub(crate) owner: Vec<u8>,
+    pub(crate) owner: Arc<Owner>,
+    pub(crate) random: Random,
     pub(crate) device: u64,
+}
+
+/// What only the caller knows.
+pub struct Rules<'a> {
+    /// Reads a file of the vault while nobody is writing it.
+    pub read: &'a dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
+    /// Whether a record must leave every version too.
+    pub erased: &'a dyn Fn(&[u8]) -> bool,
+    /// How many were ever erased like that.
+    pub erasures: u64,
+    pub retention: Retention,
+    /// Seconds since 1970.
+    pub now: u64,
 }
 
 struct Side {
@@ -57,12 +73,12 @@ enum Choice {
     Keep,
 }
 
-fn stamp(path: &Path) -> Stamp {
+pub(crate) fn stamp(path: &Path) -> Stamp {
     let m = std::fs::metadata(path).ok()?;
     Some((m.len(), m.modified().ok()?))
 }
 
-fn optional(r: std::io::Result<Vec<u8>>) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn optional(r: std::io::Result<Vec<u8>>) -> std::io::Result<Option<Vec<u8>>> {
     match r {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -88,7 +104,7 @@ impl Copier {
     /// Whether the vault's own folder still has the vault that is open.
     pub fn check(&self) -> Result<()> {
         match Header::read(&self.root)?.signer {
-            Some(by) if by == self.owner => Ok(()),
+            Some(by) if by == self.owner.public() => Ok(()),
             Some(_) => Err(Error::NotYours(self.root.display().to_string())),
             None => Err(Error::Damaged(format!("{HEADER} of this computer was altered or damaged"))),
         }
@@ -107,15 +123,8 @@ impl Copier {
     }
 
     /// Makes `folder` and the vault equal. While `opening`, it only receives,
-    /// and this device's own files may still change. `read` reads a file of
-    /// the vault while nobody is writing it.
-    pub fn run(
-        &self,
-        folder: &Path,
-        opening: bool,
-        seen: &mut Seen,
-        read: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
-    ) -> Result<Report> {
+    /// and this device's own files may still change.
+    pub fn run(&self, folder: &Path, opening: bool, seen: &mut Seen, rules: &Rules) -> Result<Report> {
         let mut r = Report::default();
         self.header(folder, opening, &mut r)?;
         let (mine, theirs) = (self.root.join("log"), folder.join("log"));
@@ -131,7 +140,7 @@ impl Copier {
             if stamps.0.is_some() && seen.0.get(&there) == Some(&stamps) {
                 continue;
             }
-            let (a, b) = (optional(read(&here))?, optional(std::fs::read(&there))?);
+            let (a, b) = (optional((rules.read)(&here))?, optional(std::fs::read(&there))?);
             if a == b {
                 seen.0.insert(there, stamps);
                 continue;
@@ -157,6 +166,9 @@ impl Copier {
                 }
                 Choice::Give if opening => {}
                 Choice::Give => {
+                    if b.healthy && b.revision < a.revision {
+                        self.set_aside(folder, device, number, &b.bytes, rules)?;
+                    }
                     files::private_dir(there.parent().expect("inside log"))?;
                     files::replace(&there, &a.bytes)?;
                     // Only what can be read back counts as copied.
@@ -175,6 +187,9 @@ impl Copier {
         for device in devices {
             self.seal(device, &mine, &theirs, opening, &mut r)?;
         }
+        if !opening {
+            self.keep_versions(folder, seen, rules)?;
+        }
         Ok(r)
     }
 
@@ -186,7 +201,7 @@ impl Copier {
         if a == b {
             return Ok(());
         }
-        let read = |t: &Option<Vec<u8>>| Seal::read(t.as_ref()?, &self.id, device, &self.owner);
+        let read = |t: &Option<Vec<u8>>| Seal::read(t.as_ref()?, &self.id, device, self.owner.public());
         let at = |t| read(t).map(|s| (s.at, s.last));
         match (at(&a), at(&b)) {
             (x, y) if x > y => {
@@ -215,7 +230,7 @@ impl Copier {
         if here == there {
             return Ok(());
         }
-        let mine = Header::parse(&here).filter(|h| h.signer.as_ref() == Some(&self.owner));
+        let mine = Header::parse(&here).filter(|h| h.signer.as_deref() == Some(self.owner.public()));
         let Some(mine) = mine else {
             let m = format!("{HEADER} of this computer was altered or damaged, so it was not copied: lock and unlock");
             r.problems.push(m);
@@ -223,7 +238,7 @@ impl Copier {
         };
         let give = match Header::parse(&there) {
             // Signed by somebody else: nothing is written nor received.
-            Some(Header { signer: Some(by), .. }) if by != self.owner => {
+            Some(Header { signer: Some(by), .. }) if by != self.owner.public() => {
                 return Err(Error::NotYours(folder.display().to_string()));
             }
             Some(h) if h.id != self.id => return Err(Error::NotYours(folder.display().to_string())),
@@ -291,8 +306,9 @@ pub struct Restored {
     pub at: Option<u64>,
 }
 
-/// Brings a vault back from a copy.
-pub fn restore(folder: &Path, root: &Path) -> Result<Restored> {
+/// Brings a vault back from a copy, as it is there or as it was on a day that
+/// has a version.
+pub fn restore(folder: &Path, root: &Path, day: Option<&str>) -> Result<Restored> {
     if root.join(HEADER).exists() {
         return Err(Error::Damaged("there is already a vault here".into()));
     }
@@ -300,7 +316,10 @@ pub fn restore(folder: &Path, root: &Path) -> Result<Restored> {
     let header = std::fs::read(folder.join(HEADER)).map_err(|_| Error::Damaged("there is no vault in it".into()))?;
     let Header { id, signer, .. } = Header::read(&folder)?;
     let mut at = None;
-    for device in files::devices(&folder.join("log"))? {
+    let past = day.map(|day| versions::files_on(&folder, day)).transpose()?;
+    // The declarations are about today, so an earlier state goes without them.
+    let devices = if past.is_some() { Vec::new() } else { files::devices(&folder.join("log"))? };
+    for device in devices {
         let name = Path::new("log").join(format!("{device:016x}")).join(owner::SEAL);
         let Some(text) = optional(std::fs::read(folder.join(&name)))? else { continue };
         if let Some(seal) = signer.as_ref().and_then(|by| Seal::read(&text, &id, device, by)) {
@@ -309,10 +328,18 @@ pub fn restore(folder: &Path, root: &Path) -> Result<Restored> {
             files::replace(&root.join(&name), &text)?;
         }
     }
-    for (device, number, path) in files::segments(&folder.join("log"), &mut Vec::new())? {
+    let put = |device: u64, number: u64, bytes: &[u8]| -> Result<()> {
         let dir = root.join("log").join(format!("{device:016x}"));
         files::private_dir(&dir)?;
-        files::replace(&dir.join(format!("{number:06}.jsonl")), &std::fs::read(path)?)?;
+        Ok(files::replace(&dir.join(format!("{number:06}.jsonl")), bytes)?)
+    };
+    match past {
+        Some(all) => all.iter().try_for_each(|(device, number, bytes)| put(*device, *number, bytes))?,
+        None => {
+            for (device, number, path) in files::segments(&folder.join("log"), &mut Vec::new())? {
+                put(device, number, &std::fs::read(path)?)?;
+            }
+        }
     }
     files::private_dir(root)?;
     // Last, so that an interrupted restore is not taken for a whole vault.

@@ -262,7 +262,7 @@ fn private_notes_ask_for_the_password() {
 #[test]
 fn when_it_locks_is_a_choice() {
     let h = Home::new("config");
-    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h");
+    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12");
     assert!(h.run(&["config", "idle", "soon"], "").2.contains("bad time"));
     h.ok("config idle never", "");
     h.ok("config max never", "");
@@ -381,4 +381,58 @@ fn vault_json(h: &Home) -> PathBuf {
         }
     }
     panic!("no vault")
+}
+
+#[test]
+fn going_back_in_time() {
+    let h = Home::new("versions");
+    let shared = h.0.join("cloud");
+    std::fs::create_dir_all(&shared).unwrap();
+    h.unlock();
+    let tea = id(&h.ok("remember Ana likes tea --tag person", ""));
+    let secret = id(&h.ok("remember the salary is 5000 --private", ""));
+    h.ok(&format!("remember --replaces {tea} Ana likes coffee"), "");
+    let history = h.ok(&format!("history {tea}"), "");
+    assert!(history.starts_with("1 by owner: 20") && history.contains("\n2 by owner: "), "{history}");
+    assert_eq!(h.ok(&format!("history {tea} 1"), ""), "Ana likes tea");
+    assert_eq!(h.run(&["history", &secret], "").0, 1);
+    assert!(h.ok(&format!("revert {tea} 1"), "").starts_with("brought back"));
+    assert!(h.ok(&format!("revert {tea} 3"), "").contains("already like that"));
+    assert!(h.ok("search Ana likes", "").contains("tea"));
+    assert!(h.run(&["revert", &tea, "9"], "").2.contains("has 3 versions"));
+
+    // A note forgotten by mistake comes back from the copy.
+    assert!(h.ok("versions", "").contains("no copies yet"));
+    h.ok(&format!("copy {}", shared.display()), "");
+    let days = h.ok("versions", "");
+    let today = days.rsplit(' ').next().unwrap().to_string();
+    assert!(today.starts_with("20"), "{days}");
+    h.ok(&format!("forget {tea}"), "");
+    h.ok(&format!("forget {secret} --private"), "correct horse\n");
+    h.ok("lock", "");
+    h.unlock();
+    assert!(!h.ok("search Ana likes", "").contains("tea"));
+    let found = h.ok(&format!("search Ana likes --at {today}"), "");
+    assert!(found.starts_with(&format!("as it was on {today}:")) && found.contains("tea"), "{found}");
+    assert!(!h.ok(&format!("search salary --at {today}"), "").contains("5000"), "still private");
+    assert!(h.run(&["search", "x", "--at", "2020-01-01"], "").2.contains("no version from"));
+    assert!(h.ok(&format!("revert {tea} --at {today}"), "").starts_with("brought back"));
+    assert!(h.ok("search Ana likes", "").contains("tea"));
+
+    // And what must really go, goes from there too.
+    h.ok(&format!("forget {secret} --everywhere"), "");
+    h.ok("sync", "");
+    let search = format!("search salary --private --at {today}");
+    assert!(!h.ok(&search, "correct horse\n").contains("5000"));
+    assert!(h.ok(&format!("search Ana likes --at {today}"), "").contains("tea"));
+
+    let back = Home::empty("versions-back");
+    back.ok(&format!("restore {} --at {today}", shared.display()), "");
+    assert!(back.unlock().starts_with("open, 1 memory"));
+    assert!(back.ok("copies", "").contains("no copies yet"));
+
+    assert!(h.run(&["config", "versions", "many"], "").2.contains("bad versions"));
+    h.ok("config versions off", "");
+    h.ok("sync", "");
+    assert!(h.ok("versions", "").ends_with("none yet"));
 }

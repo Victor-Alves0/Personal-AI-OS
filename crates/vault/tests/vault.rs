@@ -2,8 +2,8 @@
 
 use paios_crypto::PasswordCost;
 use paios_vault::{
-    Error, Opened, Report, Seen, Vault, change_password, change_recovery, check_owner, code, create, has_recovery,
-    prepare_copy, recover, restore, trust,
+    Error, Opened, Report, Retention, Rules, Seen, Vault, change_password, change_recovery, check_owner, code, create,
+    has_recovery, prepare_copy, recover, restore, trust, versions,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -266,8 +266,20 @@ fn files_rotate_and_forgetting_erases() {
     assert!(p.open().1.problems.iter().any(|m| m.contains("missing")));
 }
 
+/// Syncs on a given day, with `gone` erased from every version.
+fn sync_on(v: &Vault, folder: &Path, day: u64, gone: &str) -> Result<Report, Error> {
+    let rules = Rules {
+        read: &|p| fs::read(p),
+        erased: &|d| !gone.is_empty() && d == gone.as_bytes(),
+        erasures: u64::from(!gone.is_empty()),
+        retention: Retention::DEFAULT,
+        now: day * 86400 + 5,
+    };
+    v.copier().run(folder, false, &mut Seen::default(), &rules)
+}
+
 fn sync(v: &Vault, folder: &Path) -> Report {
-    v.copier().run(folder, false, &mut Seen::default(), &|p| fs::read(p)).unwrap()
+    sync_on(v, folder, 20_000, "").unwrap()
 }
 
 #[test]
@@ -287,8 +299,8 @@ fn a_copy_restores_and_two_computers_meet() {
     assert_eq!(sync(&a, &cloud).sent, 0);
 
     let root = p.0.join("second");
-    restore(&p.0.join("cloud"), &root).unwrap();
-    assert!(restore(&p.0.join("cloud"), &root).is_err(), "never over an existing vault");
+    restore(&p.0.join("cloud"), &root, None).unwrap();
+    assert!(restore(&p.0.join("cloud"), &root, None).is_err(), "never over an existing vault");
     let open_b = || Vault::open(&root, &p.0.join("state-b"), &copies, b"password", random).unwrap();
     let (mut b, o) = open_b();
     assert_eq!(texts(&o), ["from a"]);
@@ -372,8 +384,7 @@ fn a_bad_copy_never_harms_the_vault() {
     assert_ne!(format!("{:016x}", v.device()), device);
 
     // Not connected, or someone else's.
-    let copier = v.copier();
-    let run = |f: &Path| copier.run(f, false, &mut Seen::default(), &|p| fs::read(p));
+    let run = |f: &Path| sync_on(&v, f, 20_000, "");
     assert!(run(&p.0.join("nowhere")).is_err());
     assert!(!p.0.join("nowhere").exists());
     let other = Place::new("badcopy-other");
@@ -445,7 +456,7 @@ fn another_vault_in_its_place_is_refused() {
     let (a, b) = (paios_vault::id(&root).unwrap(), paios_vault::id(&fake.vault()).unwrap());
     for bad in [other.clone(), other.replace(&b, &a)] {
         fs::write(cloud.join("vault.json"), &bad).unwrap();
-        let run = || v.copier().run(&cloud, false, &mut Seen::default(), &|p| fs::read(p));
+        let run = || sync_on(&v, &cloud, 20_000, "");
         if bad == other {
             assert!(matches!(run(), Err(Error::NotYours(_))));
             assert_eq!(fs::read_to_string(cloud.join("vault.json")).unwrap(), bad, "never written over");
@@ -514,7 +525,7 @@ fn seals_show_what_a_copy_lacks() {
     let seal = |f: &Path| f.join("log").join(format!("{:016x}", v.device())).join("seal.json");
 
     // Each copy says when it is from, even if the clock went back.
-    let from = |f: &Path, to: &str| restore(f, &p.0.join(to)).unwrap();
+    let from = |f: &Path, to: &str| restore(f, &p.0.join(to), None).unwrap();
     assert_eq!((from(&old, "r1").at, from(&cloud, "r2").at), (Some(1000), Some(1001)));
     assert_eq!(from(&old, "r3").code, Some(code(&p.vault()).unwrap()));
 
@@ -546,4 +557,66 @@ fn erasing_the_last_note_is_not_going_back_in_time() {
     assert!(o.problems.is_empty(), "{:?}", o.problems);
     // The number of what was erased is never given again.
     assert_eq!((v.device(), v.append(&rec("c")).unwrap()), (device, 3));
+}
+
+#[test]
+fn a_copy_keeps_earlier_versions() {
+    let p = Place::new("versions");
+    let cloud = p.0.join("cloud");
+    fs::create_dir_all(&cloud).unwrap();
+    prepare_copy(&p.vault(), &cloud).unwrap();
+    let (mut v, _) = p.open();
+    let past = |v: &Vault, day: &str| -> Vec<String> {
+        let (records, problems) = v.copier().past(&cloud, day).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        records.into_iter().map(|r| String::from_utf8(r.data).unwrap()).collect()
+    };
+    let old_files = || fs::read_dir(cloud.join("versions").join("files")).map_or(0, |d| d.count());
+
+    v.append(&rec("one")).unwrap();
+    sync_on(&v, &cloud, 20_000, "").unwrap();
+    v.append(&[b"two".to_vec(), b"bank password".to_vec()]).unwrap();
+    sync_on(&v, &cloud, 20_000, "").unwrap();
+    sync_on(&v, &cloud, 20_001, "").unwrap();
+    v.append(&rec("four")).unwrap();
+    assert_eq!(versions(&cloud).unwrap(), ["2024-10-04", "2024-10-05"]);
+    // The version is from the first pass of the day.
+    assert_eq!(past(&v, "2024-10-04"), ["one"]);
+    assert_eq!(past(&v, "2024-10-05"), ["one", "two", "bank password"]);
+    assert!(v.copier().past(&cloud, "2024-10-06").is_err());
+    assert_eq!(old_files(), 0, "nothing is stored twice");
+
+    // What was forgotten is still in the versions before it.
+    v.compact(|d| d != b"two").unwrap();
+    sync_on(&v, &cloud, 20_002, "").unwrap();
+    assert_eq!(old_files(), 1);
+    assert_eq!(past(&v, "2024-10-06"), ["one", "bank password", "four"]);
+    assert_eq!(past(&v, "2024-10-05"), ["one", "two", "bank password"]);
+
+    // Unless it is to leave everywhere.
+    v.compact(|d| d != b"bank password").unwrap();
+    sync_on(&v, &cloud, 20_003, "bank password").unwrap();
+    for (day, left) in [("2024-10-05", vec!["one", "two"]), ("2024-10-06", vec!["one", "four"])] {
+        assert_eq!(past(&v, day), left);
+    }
+
+    // A whole vault comes back as it was.
+    restore(&cloud, &p.0.join("back"), Some("2024-10-05")).unwrap();
+    let (_, o) = Vault::open(&p.0.join("back"), &p.0.join("state-b"), &[], b"password", random).unwrap();
+    assert_eq!((texts(&o), o.problems.len()), (vec!["one".into(), "two".into()], 0));
+    assert!(restore(&cloud, &p.0.join("never"), Some("2024-01-01")).is_err());
+
+    // A list changed by somebody else is worth nothing.
+    let list = cloud.join("versions").join("2024-10-04.json");
+    let good = fs::read_to_string(&list).unwrap();
+    fs::write(&list, good.replace(",0,1]", ",0,3]")).unwrap();
+    assert_eq!(versions(&cloud).unwrap()[0], "2024-10-05");
+    fs::write(&list, good).unwrap();
+
+    // Two years later only the last ones are left.
+    for day in (20_004..20_734).step_by(3) {
+        sync_on(&v, &cloud, day, "").unwrap();
+    }
+    assert!((15..=23).contains(&versions(&cloud).unwrap().len()));
+    assert!(versions(&cloud).unwrap()[0].starts_with("2025"));
 }

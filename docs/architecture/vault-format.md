@@ -85,18 +85,35 @@ Each following line is a record:
 
 Each device signs, with the purpose `seal.json`, the number of its last record still in the files and when. Between two valid seals, the one with the later `at` wins. Fewer records than `last` means that the copy is incomplete. An old copy is complete in itself, and only its date shows that it is old.
 
+## Versions, in the copies
+
+```text
+copy/
+├── vault.json, log/         the same as the vault
+└── versions/
+    ├── 2027-01-01.json      how far each file went on that day, signed
+    └── files/               files as they were before being rewritten
+        └── <device>-<number>-<rev>.jsonl
+```
+
+```json
+{"paios":2,"vault":"<32 hex>","day":"2027-01-01","files":[["<device>",1,0,12]],"signature":{…}}
+```
+
+Each item of `files` has device, file number, `rev` and last record. The purpose of the signature is `version`. To go back, take each file with that `rev`, from `log/` or from `files/`, and discard the records after the last. A file set aside may lack its last records: they were erased from everywhere.
+
 ## Content
 
 ```json
 {"clock":7,"at":1798761600,"by":"owner","put":"<id>","replaces":["<device>-<n>"],
  "text":"…","space":"…","tags":["…"],"data":{"amount":12.5},"until":1830297600,"private":true}
-{"clock":8,"at":1798761700,"by":"owner","forget":"<id>"}
+{"clock":8,"at":1798761700,"by":"owner","forget":"<id>","everywhere":true}
 ```
 
 - `id`: 80 random bits in 16 characters of `0123456789abcdefghjkmnpqrstvwxyz`.
 - `clock`: one more than the greatest this device had seen. Events apply in the order `clock`, device, `n`.
 - `replaces`: the versions this one takes the place of. Two versions that do not replace each other are a **conflict**, and both are kept.
-- `forget` is final, and wins over edits made elsewhere.
+- `forget` is final, and wins over edits made elsewhere. With `everywhere`, the note must leave the files set aside too.
 - Dates are seconds since 1970, in UTC. Empty fields are left out.
 - A record with an unknown field is reported and skipped, never rewritten.
 

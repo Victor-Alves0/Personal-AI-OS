@@ -79,13 +79,11 @@ pub struct Note {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Body {
     /// Creates a memory, or replaces the versions in `replaces`.
-    Put {
-        id: Id,
-        replaces: Vec<VersionId>,
-        note: Note,
-    },
+    Put { id: Id, replaces: Vec<VersionId>, note: Note },
     Forget {
         id: Id,
+        /// Also from the earlier versions kept in the copies.
+        everywhere: bool,
     },
 }
 
@@ -116,7 +114,12 @@ impl Event {
                 }
                 f.append(&mut note_fields(note));
             }
-            Body::Forget { id } => put("forget", id.text().into()),
+            Body::Forget { id, everywhere } => {
+                put("forget", id.text().into());
+                if *everywhere {
+                    put("everywhere", true.into());
+                }
+            }
         }
         Json::Obj(f).to_string()
     }
@@ -128,8 +131,8 @@ impl Event {
         let id = |k| j.get(k).and_then(Json::str).and_then(Id::parse);
         let mut known = vec!["clock", "at", "by"];
         let body = if let Some(id) = id("forget") {
-            known.push("forget");
-            Body::Forget { id }
+            known.extend(["forget", "everywhere"]);
+            Body::Forget { id, everywhere: j.get("everywhere").and_then(Json::bool).unwrap_or(false) }
         } else if let Some(id) = id("put") {
             known.extend(["put", "replaces"]);
             known.extend(NOTE_FIELDS);
@@ -239,7 +242,8 @@ mod tests {
         for body in [
             Body::Put { id, replaces, note },
             Body::Put { id, replaces: vec![], note: Note { text: "x".into(), ..Note::default() } },
-            Body::Forget { id },
+            Body::Forget { id, everywhere: false },
+            Body::Forget { id, everywhere: true },
         ] {
             let e = Event { clock: 4, at: 5, by: "me".into(), body };
             assert_eq!(Event::decode(&e.encode()).unwrap(), e);
