@@ -153,7 +153,7 @@ Três ressalvas:
 
 - Sen et al. observam que o LongMemEval favorece trechos literais, como datas, números e nomes. Perguntas vagas ou com sinônimos podem inverter o resultado.
 - Com **uma só** busca, o quadro muda: em Yuan et al. [18], a média foi de 57,1% só com palavras e 77,2% com busca híbrida reordenada **[C]**.
-- Em português, flexões e acentos atrapalham a busca literal. Nenhum desses estudos mede isso.
+- Em muitos idiomas, flexões, acentos e escritas sem espaço entre palavras atrapalham a busca literal. Nenhum desses estudos mede isso.
 
 **Leitura:** comece por palavras, com a IA no controle; some a busca vetorial quando os testes mostrarem perda por sinônimos. Uma ajuda barata é a própria IA sugerir sinônimos na consulta **[P]**.
 
@@ -298,7 +298,7 @@ Um conflito a resolver: o registro será cifrado em repouso. As IAs não poderã
 
 ### Hipóteses a testar
 
-- **H5.** Busca por palavras controlada pela IA, com sinônimos sugeridos por ela, fica a até 5 pontos da busca híbrida em português.
+- **H5.** Busca por palavras controlada pela IA, com sinônimos sugeridos por ela, fica a até 5 pontos da busca híbrida, em vários idiomas.
 - **H6.** Revelação progressiva reduz os tokens lidos pela metade sem perda relevante de acerto.
 - **H7.** Um cartão de até 500 tokens reduz buscas repetidas no início das sessões.
 - **H8.** `query` supera `search` em perguntas de contagem e soma.

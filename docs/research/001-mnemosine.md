@@ -301,7 +301,7 @@ Resultados do GraphRAG-Bench [8], conjunto *Novel*, acurácia com GPT-4o-mini **
 
 ### 7.5 Cautela com benchmarks
 
-Um levantamento dedicado ao tema [58] aponta benchmarks pequenos demais, métricas desalinhadas com a utilidade e dependência do modelo usado. LoCoMo [59] e LongMemEval [60] medem sobretudo conversas, não notas pessoais, arquivos ou português. Nenhum número citado aqui prevê o desempenho do nosso sistema.
+Um levantamento dedicado ao tema [58] aponta benchmarks pequenos demais, métricas desalinhadas com a utilidade e dependência do modelo usado. LoCoMo [59] e LongMemEval [60] medem sobretudo conversas, não notas pessoais, arquivos ou muitos idiomas. Nenhum número citado aqui prevê o desempenho do nosso sistema.
 
 ## 8. Ciclo de vida e segurança
 
@@ -391,7 +391,7 @@ A memória de trabalho fica fora: pertence à sessão e só vira registro quando
 | 2 | Busca por palavras e leitura por MCP/HTTP | Já é útil, sem modelo |
 | 3 | Links com nome e grafo local | Navegação e expansão da busca |
 | 4 | Validade e substituição de fatos | Evita respostas superadas |
-| 5 | Busca vetorial e fusão | Sinônimos e português |
+| 5 | Busca vetorial e fusão | Sinônimos e vários idiomas |
 | 6 | Consolidação e memória prospectiva | Depende de haver histórico |
 
 ### 9.4 O que "zero dependências" exige
@@ -404,12 +404,12 @@ A biblioteca padrão do Rust oferece arquivos, rede TCP, threads e coleções. R
 
 ### 9.5 Hipóteses a testar
 
-- **H1.** Busca híbrida supera só palavras em perguntas pessoais em português.
+- **H1.** Busca híbrida supera só palavras em perguntas pessoais, em vários idiomas.
 - **H2.** Links com nome melhoram perguntas de vários passos sem piorar as simples.
 - **H3.** Validade bitemporal reduz respostas superadas a perto de zero *quando a substituição é corretamente identificada*.
 - **H4.** Sínteses com evidência reduzem o contexto entregue sem perda relevante de acerto.
 
-**Como testar:** um conjunto próprio de notas e perguntas em português, separado antes dos ajustes, medindo acerto, resposta superada, abstenção correta, tokens entregues e tempo.
+**Como testar:** um conjunto próprio de notas e perguntas em vários idiomas, separado antes dos ajustes, medindo acerto, resposta superada, abstenção correta, tokens entregues e tempo.
 
 ## 10. Limitações
 
