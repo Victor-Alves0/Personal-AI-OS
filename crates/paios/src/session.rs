@@ -2,6 +2,7 @@
 //! is ending it, so no key can be left behind.
 
 use crate::clients::{Clients, OPERATIONS};
+use crate::remote::{Place, Trouble, hurry};
 use crate::service::{Service, envelope, is_of};
 use crate::settings::{NEVER, Settings};
 use paios_core::json::{Json, object};
@@ -12,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -36,6 +38,7 @@ impl Moment {
 }
 
 struct Session {
+    root: PathBuf,
     service: Mutex<Option<Service>>,
     listener: Listener,
     /// The vault's folder on this machine.
@@ -50,15 +53,19 @@ struct Session {
     copying: Mutex<Copying>,
     /// Something was written and is not in the copies yet.
     changed: (Mutex<bool>, Condvar),
+    /// How many times something changed.
+    changes: AtomicU64,
     /// What the person must know, and goes along with the next answer.
     alerts: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
 struct Copying {
-    seen: HashMap<PathBuf, Seen>,
-    /// How the last pass went, for each folder.
-    last: Vec<(PathBuf, Result<u64, String>)>,
+    seen: HashMap<Place, Seen>,
+    /// How the last pass went, for each place.
+    last: Vec<(Place, Result<u64, String>)>,
+    /// When each remote was last updated, and how many changes there were.
+    remotes: HashMap<Place, (Moment, u64)>,
     /// Said once, until it is solved.
     told: HashSet<String>,
     /// Notes that must leave the versions too. Kept here because, when the
@@ -70,6 +77,18 @@ struct Copying {
 const SETTLE: Duration = Duration::from_secs(20);
 /// Looks this often for what other devices wrote.
 const LOOK: Duration = Duration::from_secs(600);
+/// A copy that fails for this long is worth a warning.
+const STALE: u64 = 7 * 86400;
+/// When each copy last went well.
+const GOOD: &str = "copies.json";
+
+#[derive(PartialEq, Clone, Copy)]
+enum Why {
+    /// It is time, or something was saved.
+    Time,
+    Asked,
+    Closing,
+}
 
 fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic aborts the process, so nobody leaves a lock half done.
@@ -85,12 +104,14 @@ impl Session {
     /// Ends everything. `last` goes to whoever asked, once it is done.
     fn close(&self, last: Option<&mut Connection>) -> ! {
         self.listener.remove();
+        // First, because a slow transfer may be holding what comes next.
+        hurry();
         let service = guard(&self.service).take();
         if let Some(mut s) = service {
             s.finish();
             guard(&self.copying).erased = s.erased();
             // Still holding the vault, so that nobody opens it meanwhile.
-            self.copy();
+            self.copy(Why::Closing);
             drop(s);
         }
         if let Some(c) = last {
@@ -100,7 +121,7 @@ impl Session {
     }
 
     /// Makes the copies equal to the vault and receives what is new in them.
-    fn copy(&self) -> String {
+    fn copy(&self, why: Why) -> String {
         let mut state = guard(&self.copying);
         *guard(&self.changed.0) = false;
         // At the end the vault was already taken away, and sealed.
@@ -115,8 +136,36 @@ impl Session {
         }
         let erased = state.erased.clone();
         let mut last = Vec::new();
-        for folder in folders {
-            let seen = state.seen.entry(folder.clone()).or_default();
+        let mut good = Good::load(&self.dir);
+        for place in folders {
+            let changes = self.changes.load(Relaxed);
+            let folder = place.folder(&self.dir);
+            if place.is_remote() && why != Why::Asked {
+                let due = match (state.remotes.get(&place), why) {
+                    (None, _) => true,
+                    (Some((_, done)), Why::Closing) => *done != changes,
+                    (Some((at, _)), _) => at.elapsed() >= place.interval(),
+                };
+                if !due {
+                    last.extend(state.last.iter().find(|(p, _)| *p == place).cloned());
+                    continue;
+                }
+            }
+            state.remotes.insert(place.clone(), (Moment::now(), changes));
+            let before = match place.pull(&self.dir).and_then(|b| self.refill(&place, &folder).map(|()| b)) {
+                Ok(b) => b,
+                Err(t) => {
+                    let (e, tell) = match t {
+                        Trouble::Away(e) => (format!("not available now ({e})"), false),
+                        Trouble::Tell(e) => (e, true),
+                    };
+                    found.extend(tell.then(|| format!("copy in {}: {e}", place.0)));
+                    found.extend(good.stale(&place, &e));
+                    last.push((place, Err(e)));
+                    continue;
+                }
+            };
+            let seen = state.seen.entry(place.clone()).or_default();
             // Nobody writes to the vault while one of its files is read.
             let read = |p: &Path| {
                 let _quiet = guard(&self.service);
@@ -129,23 +178,37 @@ impl Session {
                 retention,
                 now: now(),
             };
-            let result = match self.copier.run(&folder, false, seen, &rules) {
+            let mut result = match self.copier.run(&folder, false, seen, &rules) {
                 Ok(r) => {
+                    if !r.received.is_empty() {
+                        self.changes.fetch_add(1, Relaxed);
+                    }
                     if let (false, Some(s)) = (r.received.is_empty(), guard(&self.service).as_mut()) {
                         s.receive(r.received);
                     }
-                    found.extend(r.problems.iter().map(|p| format!("copy in {}: {p}", folder.display())));
+                    found.extend(r.problems.iter().map(|p| format!("copy in {}: {p}", place.0)));
                     if r.problems.is_empty() { Ok(now()) } else { Err(r.problems.join("; ")) }
                 }
                 // A disk left at home is not news.
                 Err(Error::Away) => Err(Error::Away.to_string()),
                 Err(e) => {
-                    found.insert(format!("copy in {}: {e}", folder.display()));
-                    Err(e.to_string())
+                    let e = e.to_string().replace(&*folder.to_string_lossy(), &place.0);
+                    found.insert(format!("copy in {}: {e}", place.0));
+                    Err(e)
                 }
             };
-            last.push((folder, result));
+            if let Err(Trouble::Away(e) | Trouble::Tell(e)) = place.push(&self.dir, &before) {
+                // Not sent, so the next time must not wait.
+                state.remotes.remove(&place);
+                result = Err(format!("not sent ({e})"));
+            }
+            match &result {
+                Ok(at) => good.set(&place, *at),
+                Err(e) => found.extend(good.stale(&place, e)),
+            }
+            last.push((place, result));
         }
+        good.save(&self.dir);
         state.last = last;
         guard(&self.alerts).extend(found.difference(&state.told).cloned());
         state.told = found;
@@ -153,14 +216,24 @@ impl Session {
         self.copies()
     }
 
+    /// A remote that was reached and has no vault is a new one, or was emptied.
+    fn refill(&self, place: &Place, folder: &Path) -> Result<(), Trouble> {
+        if !place.is_remote() || folder.join("vault.json").exists() {
+            return Ok(());
+        }
+        let text = std::fs::read(self.root.join("vault.json"));
+        let written = text.and_then(|t| paios_vault::replace_file(&folder.join("vault.json"), &t));
+        written.map_err(|e| Trouble::Away(e.to_string()))
+    }
+
     /// One line per copy.
     fn copies(&self) -> String {
-        let line = |(folder, result): &(PathBuf, Result<u64, String>)| match result {
+        let line = |(place, result): &(Place, Result<u64, String>)| match result {
             Ok(at) => {
                 let ago = span(Duration::from_secs(now().saturating_sub(*at)));
-                format!("{}: up to date, checked {ago} ago", folder.display())
+                format!("{}: up to date, checked {ago} ago", place.0)
             }
-            Err(e) => format!("{}: {e}", folder.display()),
+            Err(e) => format!("{}: {e}", place.0),
         };
         guard(&self.copying).last.iter().map(line).collect::<Vec<_>>().join("\n")
     }
@@ -168,7 +241,7 @@ impl Session {
     /// Copies soon after each change, and looks for news now and then.
     fn keep_copies(&self) {
         loop {
-            self.copy();
+            self.copy(Why::Time);
             let (flag, bell) = &self.changed;
             let waiting = bell.wait_timeout_while(guard(flag), LOOK, |changed| !*changed);
             let changed = waiting.map(|(f, _)| *f).unwrap_or(false);
@@ -188,7 +261,8 @@ impl Session {
     /// version, never a later one.
     fn past(&self, access: &Access, r: &Json, day: &str) -> Result<String, String> {
         let day = paios_core::time::parse(day).map(paios_core::time::date).ok_or("bad date, use YYYY-MM-DD")?;
-        let folders = Settings::load(&self.dir)?.copies;
+        let copies = Settings::load(&self.dir)?.copies;
+        let folders: Vec<PathBuf> = copies.iter().map(|c| c.folder(&self.dir)).collect();
         let all =
             folders.iter().flat_map(|f| paios_vault::versions(f).unwrap_or_default().into_iter().map(move |d| (d, f)));
         let best = all.filter(|(d, _)| *d <= day).max_by(|a, b| a.0.cmp(&b.0));
@@ -270,7 +344,7 @@ impl Session {
                         Err("not allowed: only the person can do this".into())
                     }
                     Some("allow") => self.allow(&r),
-                    Some("sync") => Ok(self.copy()),
+                    Some("sync") => Ok(self.copy(Why::Asked)),
                     Some("copies") => Ok(self.copies()),
                     Some("lock") => self.close(Some(&mut c)),
                     op => {
@@ -286,6 +360,7 @@ impl Session {
                             service.as_mut().ok_or("locked")?.answer(&access, &r)
                         });
                         if a.is_ok() && matches!(op, Some("remember" | "forget" | "import" | "revert")) {
+                            self.changes.fetch_add(1, Relaxed);
                             *guard(&self.changed.0) = true;
                             self.changed.1.notify_one();
                         }
@@ -313,6 +388,40 @@ impl Session {
     }
 }
 
+/// When each copy last went well, kept between sessions.
+struct Good(Vec<(String, Json)>, bool);
+
+impl Good {
+    fn load(dir: &Path) -> Good {
+        let j = std::fs::read_to_string(dir.join(GOOD)).ok().and_then(|t| Json::parse(&t).ok());
+        Good(j.and_then(|j| j.obj().map(<[_]>::to_vec)).unwrap_or_default(), false)
+    }
+
+    fn at(&self, place: &Place) -> Option<u64> {
+        self.0.iter().find(|(p, _)| *p == place.0).and_then(|(_, at)| at.int())
+    }
+
+    fn set(&mut self, place: &Place, at: u64) {
+        // Once an hour is precise enough, and spares the disk.
+        if self.at(place).is_none_or(|old| old + 3600 < at || old > at) {
+            self.0.retain(|(p, _)| *p != place.0);
+            self.0.push((place.0.clone(), at.into()));
+            self.1 = true;
+        }
+    }
+
+    fn stale(&self, place: &Place, e: &str) -> Option<String> {
+        let days = now().saturating_sub(self.at(place)?);
+        (days > STALE).then(|| format!("copy in {} not updated for {} days: {e}", place.0, days / 86400))
+    }
+
+    fn save(&self, dir: &Path) {
+        if self.1 {
+            let _ = paios_vault::replace_file(&dir.join(GOOD), Json::Obj(self.0.clone()).to_string().as_bytes());
+        }
+    }
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -336,8 +445,15 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         std::io::stdin().lock().read_line(&mut password).map_err(|e| e.to_string())?;
         let dir = channel_dir(root, state)?;
         let copies = Settings::load(&dir)?.copies;
-        let service =
-            Service::open(root, state, &copies, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
+        let folders: Vec<PathBuf> = copies.iter().map(|c| c.folder(&dir)).collect();
+        let open =
+            || Service::open(root, state, &folders, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
+        let mut service = open();
+        if matches!(service, Err(Error::WrongPassword)) && copies.iter().any(Place::is_remote) {
+            // It may have been changed on another computer.
+            copies.iter().for_each(|c| drop(c.pull(&dir)));
+            service = open();
+        }
         let mut bytes = password.into_bytes();
         paios_crypto::wipe(&mut bytes);
         let service = service.map_err(|e| e.to_string())?;
@@ -359,6 +475,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
     let now = Moment::now();
     let copier = service.copier();
     let session = Arc::new(Session {
+        root: root.into(),
         service: Mutex::new(Some(service)),
         listener,
         dir,
@@ -369,6 +486,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         copier,
         copying: Mutex::default(),
         changed: Default::default(),
+        changes: AtomicU64::new(0),
         alerts: Mutex::default(),
     });
     let timer = session.clone();

@@ -5,6 +5,7 @@ mod args;
 mod clients;
 mod connect;
 mod mcp;
+mod remote;
 mod service;
 mod session;
 mod settings;
@@ -13,6 +14,7 @@ use args::{Args, data_field, duration};
 use paios_core::json::Json;
 use paios_core::time;
 use paios_crypto::{PasswordCost, wipe};
+use remote::Trouble;
 use session::{Client, Limits};
 use settings::{Settings, limit};
 use std::io::{BufRead, IsTerminal, Read, Write};
@@ -37,14 +39,16 @@ paios: one memory for all your AIs
   paios clients                          who is connected
   paios disconnect AI
 
-  paios copy FOLDER [--off]              keep an encrypted copy there, and receive
-                                         what other devices put in it
+  paios copy PLACE [--off]               keep an encrypted copy there, and receive
+                                         what other devices put in it. PLACE is a
+                                         folder, rclone:REMOTE:PATH for a cloud, or
+                                         git:ADDRESS for a private repository
   paios copies                           where they are and how they are
   paios sync                             update them now
   paios versions                         the days kept in the copies. search, read,
                                          query and restore take one with --at DATE
   paios config versions 7/4/12           how many days, weeks and months, or off
-  paios restore FOLDER   [--at DATE]     bring the vault from a copy
+  paios restore PLACE    [--at DATE]     bring the vault from a copy
   paios trust                            accept the vault that is in the folder
                                          now, after the warning that it is not yours
 
@@ -218,7 +222,7 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             }
             match place.client() {
                 Ok(mut c) => Ok(c.ask("copies", vec![])?),
-                _ => Ok(folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("\n")),
+                _ => Ok(folders.iter().map(|f| f.0.clone()).collect::<Vec<_>>().join("\n")),
             }
         }
         "sync" => {
@@ -230,10 +234,11 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         "versions" => {
             a.end()?;
             let folders = Settings::load(&place.private()?)?.copies;
-            let days = |f: &PathBuf| match paios_vault::versions(f) {
-                Ok(days) if days.is_empty() => format!("{}: none yet", f.display()),
-                Ok(days) => format!("{}: {}", f.display(), days.join(" ")),
-                Err(e) => format!("{}: {e}", f.display()),
+            let dir = place.private()?;
+            let days = |f: &remote::Place| match paios_vault::versions(&f.folder(&dir)) {
+                Ok(days) if days.is_empty() => format!("{}: none yet", f.0),
+                Ok(days) => format!("{}: {}", f.0, days.join(" ")),
+                Err(e) => format!("{}: {e}", f.0),
             };
             Ok(if folders.is_empty() {
                 NO_COPIES.into()
@@ -393,47 +398,89 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
     Ok(format!("{s}\nvalid from the next unlock"))
 }
 
+/// What went wrong outside, in words.
+fn outside(t: Trouble) -> Fail {
+    let (Trouble::Away(e) | Trouble::Tell(e)) = t;
+    Fail::Other(e)
+}
+
+/// A place for copies, as it was written.
+fn destination(a: &mut Args) -> Result<remote::Place, Fail> {
+    let place = remote::Place(a.text()?);
+    a.end()?;
+    place.check().map_err(Fail::Usage)?;
+    Ok(place)
+}
+
+fn name(folder: &Path) -> Result<remote::Place, Fail> {
+    let name = folder.to_str().ok_or_else(|| Fail::Other("the folder must have a valid UTF-8 name".into()))?;
+    Ok(remote::Place(name.into()))
+}
+
 fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
     let off = a.flag("off");
-    let folder = PathBuf::from(a.text()?);
-    a.end()?;
+    let mut copy = destination(&mut a)?;
     place.mine()?;
     let dir = place.private()?;
     let mut s = Settings::load(&dir)?;
     if off {
-        let folder = std::path::absolute(folder).map_err(|e| e.to_string())?;
+        if !copy.is_remote() {
+            copy = name(&std::path::absolute(&copy.0).map_err(|e| e.to_string())?)?;
+        }
         let before = s.copies.len();
-        s.copies.retain(|c| *c != folder);
+        s.copies.retain(|c| *c != copy);
         if s.copies.len() == before {
-            return Err(Fail::Other(format!("{} is not a copy, see: paios copies", folder.display())));
+            return Err(Fail::Other(format!("{} is not a copy, see: paios copies", copy.0)));
         }
         s.save(&dir)?;
+        copy.forget(&dir);
         return Ok("no longer updated, its files were left there".into());
     }
-    let folder = paios_vault::prepare_copy(&place.root, &folder).map_err(|e| e.to_string())?;
-    if !s.copies.contains(&folder) {
-        s.copies.push(folder.clone());
+    let prepare =
+        |folder: &Path| paios_vault::prepare_copy(&place.root, folder).map_err(|e| Fail::Other(e.to_string()));
+    if copy.is_remote() {
+        // Tried in full now, to fail while the person is looking.
+        let before = copy.pull(&dir).map_err(outside)?;
+        prepare(&copy.folder(&dir))?;
+        copy.push(&dir, &before).map_err(outside)?;
+    } else {
+        copy = name(&prepare(Path::new(&copy.0))?)?;
+    }
+    if !s.copies.contains(&copy) {
+        s.copies.push(copy.clone());
         s.save(&dir)?;
     }
     match place.client() {
         Ok(mut c) => Ok(c.ask("sync", vec![])?),
-        _ => Ok(format!("{}: will be filled at the next unlock", folder.display())),
+        _ => Ok(format!("{}: will be filled at the next unlock", copy.0)),
     }
 }
 
 fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
     let day = a.one("at");
-    let folder = PathBuf::from(a.text()?);
-    a.end()?;
+    let mut copy = destination(&mut a)?;
+    let incoming = place.state.join("incoming");
+    if copy.is_remote() {
+        copy.forget(&incoming);
+        copy.pull(&incoming).map_err(outside)?;
+    }
     let paios_vault::Restored { folder, code, at } =
-        paios_vault::restore(&folder, &place.root, day.as_deref()).map_err(|e| e.to_string())?;
-    // From now on, both computers meet in that folder. Except for an earlier
+        paios_vault::restore(&copy.folder(&incoming), &place.root, day.as_deref()).map_err(|e| e.to_string())?;
+    // From now on, both computers meet in that place. Except for an earlier
     // state, which would receive everything since.
     let dir = place.private()?;
-    let mut s = Settings::load(&dir)?;
-    if day.is_none() && !s.copies.contains(&folder) {
-        s.copies.push(folder);
-        s.save(&dir)?;
+    if day.is_some() {
+        copy.forget(&incoming);
+    } else {
+        copy.move_to(&incoming, &dir).map_err(|e| e.to_string())?;
+        let mut s = Settings::load(&dir)?;
+        if !copy.is_remote() {
+            copy = name(&folder)?;
+        }
+        if !s.copies.contains(&copy) {
+            s.copies.push(copy);
+            s.save(&dir)?;
+        }
     }
     let signed = match code {
         Some(code) => format!("Vault code: {code}. It must be the one you wrote down."),
