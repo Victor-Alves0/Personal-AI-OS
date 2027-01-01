@@ -59,7 +59,7 @@ impl Clients {
         let all = self.list.iter().map(|a| {
             let spaces =
                 a.spaces.as_ref().map_or(Json::Null, |s| Json::Arr(s.iter().map(|s| s.as_str().into()).collect()));
-            (a.name.clone(), object([("write", a.write.into()), ("private", a.private.into()), ("spaces", spaces)]))
+            (a.name.clone(), object([("write", a.write.into()), ("spaces", spaces)]))
         });
         let text = Json::Obj(all.collect()).to_string();
         paios_vault::replace_file(&self.path, text.as_bytes()).map_err(|e| e.to_string())
@@ -71,7 +71,7 @@ fn read((name, j): &(String, Json)) -> Option<Access> {
         Json::Null => None,
         v => Some(v.arr()?.iter().map(|s| s.str().map(String::from)).collect::<Option<Vec<_>>>()?),
     };
-    Some(Access { name: name.clone(), write: j.get("write")?.bool()?, private: j.get("private")?.bool()?, spaces })
+    Some(Access { name: name.clone(), write: j.get("write")?.bool()?, private: false, spaces })
 }
 
 /// Whether `new` allows anything that `old` does not.
@@ -81,7 +81,7 @@ pub fn widens(old: &Access, new: &Access) -> bool {
         (Some(_), None) => true,
         (Some(old), Some(new)) => new.iter().any(|s| !old.contains(s)),
     };
-    spaces || (new.write && !old.write) || (new.private && !old.private)
+    spaces || (new.write && !old.write)
 }
 
 pub fn describe(a: &Access) -> String {
@@ -90,8 +90,7 @@ pub fn describe(a: &Access) -> String {
         Some(s) => format!("only {}", s.join(", ")),
     };
     let write = if a.write { "reads and writes" } else { "only reads" };
-    let private = if a.private { ", private notes included" } else { ", except private notes" };
-    format!("{}: {write}, {spaces}{private}", a.name)
+    format!("{}: {write}, {spaces}", a.name)
 }
 
 #[cfg(test)]
@@ -100,20 +99,19 @@ mod tests {
 
     #[test]
     fn only_more_power_widens() {
-        let a = |write, private, spaces: Option<&[&str]>| Access {
+        let a = |write, spaces: Option<&[&str]>| Access {
             name: "x".into(),
             write,
-            private,
+            private: false,
             spaces: spaces.map(|s| s.iter().map(|s| s.to_string()).collect()),
         };
-        let base = a(true, false, None);
-        assert!(!widens(&base, &a(false, false, Some(&["work"]))));
+        let base = a(true, None);
+        assert!(!widens(&base, &a(false, Some(&["work"]))));
         assert!(!widens(&base, &base));
-        assert!(widens(&base, &a(true, true, None)));
-        let narrow = a(false, false, Some(&["work"]));
+        let narrow = a(false, Some(&["work"]));
         assert!(widens(&narrow, &base));
-        assert!(widens(&narrow, &a(false, false, Some(&["work", "home"]))));
-        assert!(widens(&narrow, &a(true, false, Some(&["work"]))));
+        assert!(widens(&narrow, &a(false, Some(&["work", "home"]))));
+        assert!(widens(&narrow, &a(true, Some(&["work"]))));
     }
 
     #[test]

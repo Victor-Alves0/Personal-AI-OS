@@ -182,7 +182,7 @@ fn an_ai_uses_the_memory() {
 
     // Restricting needs nobody, giving more needs a person at a terminal.
     h.ok("connect robot --read-only --space work", "");
-    assert_eq!(h.ok("clients", ""), "robot: only reads, only work, except private notes");
+    assert_eq!(h.ok("clients", ""), "robot: only reads, only work");
     let r = h.mcp(
         "robot",
         &[
@@ -194,12 +194,9 @@ fn an_ai_uses_the_memory() {
     );
     assert!(r[..2].iter().all(|r| r.contains("read-only")), "{r:?}");
     assert!(r[2].contains("not found") && r[3].contains("nothing found"), "{r:?}");
-    for wider in [&["connect", "robot", "--private"][..], &["connect", "robot", "--space", "home"]] {
-        assert!(h.run(wider, "").2.contains("in a terminal"));
-    }
+    assert!(h.run(&["connect", "robot", "--space", "home"], "").2.contains("in a terminal"));
     h.ok("connect robot", "");
     assert!(h.ok("clients", "").contains("only work"));
-    assert!(h.run(&["connect", "other", "--private"], "").2.contains("in a terminal"));
     h.ok("disconnect robot", "");
     assert!(h.mcp("robot", &search)[0].contains("not connected"));
     assert!(h.ok("search tea", "").contains("prefers tea"));
@@ -213,14 +210,65 @@ fn configures_the_installed_ais() {
     let bin = h.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = h.0.join("log");
-    for ai in ["claude", "codex"] {
+    for ai in ["claude", "codex", "agy", "gemini"] {
         std::fs::write(bin.join(ai), format!("#!/bin/sh\necho {ai} \"$@\" >> '{}'\n", log.display())).unwrap();
         std::fs::set_permissions(bin.join(ai), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let out = h.ok("connect", "");
-    assert_eq!(out.matches("  connected").count(), 2, "{out}");
+    assert_eq!(out.matches("  connected").count(), 4, "{out}");
     assert!(out.contains("paios unlock"));
     let log = std::fs::read_to_string(log).unwrap();
     assert!(log.contains("claude mcp add --scope user paios -- /"), "{log}");
+    assert!(log.contains("gemini mcp add --scope user paios /") && log.contains("agy mcp add paios -- /"), "{log}");
     assert!(log.contains("codex mcp add paios -- /") && log.contains(" mcp --client codex --vault /"), "{log}");
+}
+
+#[test]
+fn private_notes_ask_for_the_password() {
+    let h = Home::new("private");
+    h.unlock();
+    h.ok("connect robot", "");
+    let secret = id(&h.ok("remember the salary is 100 --private --tag money", ""));
+    let pass = "correct horse\n";
+
+    // Not even a command run as the person gets them without the password.
+    for c in ["search salary", "query --tag money"] {
+        assert_eq!(h.ok(c, ""), "nothing found outside private notes, add --private to include them");
+        assert_eq!(h.run(&format!("{c} --private").split(' ').collect::<Vec<_>>(), "wrong\n").2, "wrong password");
+        assert!(h.ok(&format!("{c} --private"), pass).contains("100"));
+    }
+    assert!(h.ok(&format!("read {secret}"), "").contains("not found"));
+    assert!(h.run(&["forget", &secret], "").2.contains("not found"));
+    assert_eq!(h.ok("export", ""), "");
+    assert!(h.ok("export --private", pass).contains("100"));
+    // Guessing the text must not confirm it.
+    assert!(h.ok("remember the salary is 100 --private --tag money", "").starts_with("saved"));
+
+    let search = [("search", r#"{"text":"salary"}"#)];
+    assert!(h.mcp("robot", &search)[0].contains("paios allow robot"));
+    assert_eq!(h.run(&["allow", "robot"], "wrong\n").2, "wrong password");
+    assert!(h.run(&["allow", "other"], pass).2.contains("not connected"));
+    assert_eq!(h.ok("allow robot --for 2s", pass), "robot can see private notes for 2 s");
+    assert!(h.mcp("robot", &search)[0].contains("100"));
+    assert!(h.ok("search salary", "").contains("nothing found"), "only the AI was allowed");
+    std::thread::sleep(Duration::from_millis(2100));
+    assert!(!h.mcp("robot", &search)[0].contains("100"));
+}
+
+#[test]
+fn when_it_locks_is_a_choice() {
+    let h = Home::new("config");
+    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h");
+    assert!(h.run(&["config", "idle", "soon"], "").2.contains("bad time"));
+    h.ok("config idle never", "");
+    h.ok("config max never", "");
+    h.unlock();
+    assert!(h.ok("status", "").ends_with("stays open until you lock it"));
+    h.ok("lock", "");
+    h.ok("config max 2d", "");
+    h.unlock();
+    assert!(h.ok("status", "").ends_with("locks in 48 h"));
+    h.ok("lock", "");
+    h.ok("unlock --idle 5m", "correct horse\n");
+    assert!(h.ok("status", "").ends_with("locks after 5 min without use"));
 }

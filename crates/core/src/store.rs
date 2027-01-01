@@ -191,9 +191,6 @@ impl Store {
         if !access.space(&note.space) {
             return Err(Error::Denied("space out of reach"));
         }
-        if note.private && !access.private {
-            return Err(Error::Denied("private notes"));
-        }
         if note.text.trim().is_empty() && note.data.is_empty() {
             return invalid("nothing to remember");
         }
@@ -215,7 +212,9 @@ impl Store {
             }
             None => {
                 // Figures may repeat for good reason, such as two equal expenses.
+                // Saying that a private note exists would let others guess it.
                 if note.data.is_empty()
+                    && (access.private || !note.private)
                     && let Some(d) = self.twin(&note)
                 {
                     return Ok(Plan::Exists(d));
@@ -309,6 +308,9 @@ impl Store {
     }
     pub fn len(&self) -> usize {
         self.heads.len()
+    }
+    pub fn has_private(&self) -> bool {
+        self.docs.iter().any(|d| d.live && d.note.private)
     }
     pub fn is_empty(&self) -> bool {
         self.heads.is_empty()

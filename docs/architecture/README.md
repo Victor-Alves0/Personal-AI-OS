@@ -49,7 +49,7 @@ Claude Code and Codex already know how to start a program by command, so there i
 | **Session on demand** | One password per session, nothing running when closed | The vault must be opened before use |
 
 - **A closed vault and a finished core are the same thing.** There is no "locked" core with forgotten keys.
-- It closes after 15 minutes without use, 8 hours in total, or by command. Both times are adjustable, and time asleep counts.
+- It closes after 15 minutes without use, 8 hours in total, or by command. `paios config` changes or turns off either time. Time asleep counts.
 - **The password never goes through the AI.**
 - Copying does not need the vault open. Scheduling will use the system's own scheduler.
 
@@ -96,7 +96,9 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 |---|---|---|
 | Read | Every space | `--space NAME`, repeatable |
 | Write | Yes | `--read-only` |
-| Private notes | Never | `--private` |
+| Private notes | No | `paios allow NAME --for 10m`, with the password |
+
+**Private notes ask for the password**, not only for permission. The core hands them out to a request that carries the vault password, or to an AI during the time the person allowed. It checks against the key already in memory, so replacing `vault.json` does not help. A separate PIN was considered and rejected: short enough to be comfortable is short enough to guess, and it would be one more secret to lose. Nothing found gives the same words whether or not a private note would match, and saving a private note never says that it already exists.
 
 Locking, importing and exporting are never offered to an AI. Giving an AI more than it had requires a terminal, so that an AI cannot quietly do it by running the command. Permissions belong to each computer and are kept outside the vault.
 
@@ -162,12 +164,12 @@ flowchart LR
 | Web page trying to reach the local port | Yes | Requires the secret |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read` |
-| AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person |
+| AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
 | Forgotten password | **No** | There is no back door |
 | The AI provider | **No** | What an AI reads goes to whoever runs it |
 
-The last one deserves attention: **the vault is local, but the answer to a search goes to that AI's company.** Hence notes can be marked `private`, to be handed only to clients allowed to see them. A program that reaches the channel without saying it is an AI counts as the person.
+The last one deserves attention: **the vault is local, but the answer to a search goes to that AI's company.** Hence notes can be marked `private`. A program that reaches the channel without saying it is an AI counts as the person.
 
 **Keys.** The password protects a random vault key, and that key protects the data. Changing the password does not encrypt everything again. Whoever has an old copy and the old password can still open it. If the password leaked, the vault key must change too, which is still to be built.
 
@@ -187,6 +189,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D8 | Password path only symmetric | Hybrid everywhere | Already resists the known quantum attack | A public key appears: then always hybrid |
 | D9 | Extensions as separate programs | Code loaded into the core | A faulty extension cannot reach the keys | Not expected |
 | D10 | Ciphers copied into the repository | Dependency, or our own | Reviewed code without a dependency | A safety notice upstream |
+| D12 | Password for private notes | PIN; permission only | An AI that runs commands passes for the person | Hardware keys or fingerprint |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the recovery key to print when creating the vault, and the final name of the command.

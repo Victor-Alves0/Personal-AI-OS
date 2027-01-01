@@ -88,6 +88,23 @@ impl Service {
         }
     }
 
+    pub fn is_password(&self, password: &str) -> Result<bool, String> {
+        self.vault.is_password(password.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// The same words whether or not a private note would match.
+    fn nothing(&self, access: &Access) -> String {
+        let mut out = String::from("nothing found");
+        if !access.private && self.store.has_private() {
+            out.push_str(" outside private notes");
+            let _ = match access.name.as_str() {
+                "owner" => write!(out, ", add --private to include them"),
+                name => write!(out, ", which the person can release with: paios allow {name}"),
+            };
+        }
+        out
+    }
+
     /// Consumes the service, leaving everything in order on disk.
     pub fn close(mut self) {
         self.erase_forgotten();
@@ -156,7 +173,7 @@ impl Service {
         let excerpt = number(r, "excerpt")?.unwrap_or(EXCERPT).clamp(20, 4000);
         let (strength, found) = self.store.search(access, question, &filter, limit, excerpt, now());
         if found.is_empty() {
-            return Ok("nothing found".into());
+            return Ok(self.nothing(access));
         }
         let rows: Vec<(Id, String)> =
             found.iter().map(|f| (f.doc.id, line(f.doc, f.excerpt, filter.space.is_none()))).collect();
@@ -253,7 +270,7 @@ impl Service {
             }
         }
         if out.is_empty() {
-            return Ok("nothing found".into());
+            return Ok(self.nothing(access));
         }
         out.pop();
         Ok(out)

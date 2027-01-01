@@ -82,14 +82,15 @@ impl Args {
     }
 }
 
-/// `30s`, `15m` or `8h`.
+/// `30s`, `15m`, `8h` or `2d`.
 pub fn duration(s: &str) -> Result<Duration, String> {
-    let bad = || format!("bad time {s}, use 30s, 15m or 8h");
+    let bad = || format!("bad time {s}, use 30s, 15m, 8h or 2d");
     let unit = s.chars().last().ok_or_else(bad)?;
     let each = match unit {
         's' => 1,
         'm' => 60,
         'h' => 3600,
+        'd' => 86400,
         _ => return Err(bad()),
     };
     let n: u64 = s[..s.len() - 1].parse().map_err(|_| bad())?;
