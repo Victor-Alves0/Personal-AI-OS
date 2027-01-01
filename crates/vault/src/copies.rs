@@ -3,6 +3,7 @@
 //! Nothing that comes from a copy is trusted before it decrypts, and no
 //! healthy file is ever replaced by a damaged or an older one.
 
+use crate::owner::{self, Seal};
 use crate::segment::{self, Segment};
 use crate::{Error, HEADER, Header, Key, Record, Result, files, header_line};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -35,6 +36,8 @@ pub struct Copier {
     pub(crate) root: PathBuf,
     pub(crate) id: String,
     pub(crate) key: Key,
+    /// Public keys of the owner.
+    pub(crate) owner: Vec<u8>,
     pub(crate) device: u64,
 }
 
@@ -82,6 +85,15 @@ fn choose(mine: &Side, theirs: &Side) -> Choice {
 }
 
 impl Copier {
+    /// Whether the vault's own folder still has the vault that is open.
+    pub fn check(&self) -> Result<()> {
+        match Header::read(&self.root)?.signer {
+            Some(by) if by == self.owner => Ok(()),
+            Some(_) => Err(Error::NotYours(self.root.display().to_string())),
+            None => Err(Error::Damaged(format!("{HEADER} of this computer was altered or damaged"))),
+        }
+    }
+
     fn side(&self, device: u64, number: u64, mut bytes: Vec<u8>) -> Side {
         let line = |revision| header_line(&self.id, device, number, revision);
         let segment = segment::parse(&bytes, &self.key, &line).ok().filter(|s| s.healthy > 0);
@@ -158,21 +170,69 @@ impl Copier {
                 }
             }
         }
+        let mut devices = BTreeSet::from_iter(files::devices(&mine)?);
+        devices.extend(files::devices(&theirs)?);
+        for device in devices {
+            self.seal(device, &mine, &theirs, opening, &mut r)?;
+        }
         Ok(r)
+    }
+
+    /// Both sides keep the latest signed declaration of each device.
+    fn seal(&self, device: u64, mine: &Path, theirs: &Path, opening: bool, r: &mut Report) -> Result<()> {
+        let name = format!("{device:016x}/{}", owner::SEAL);
+        let (here, there) = (mine.join(&name), theirs.join(&name));
+        let (a, b) = (optional(std::fs::read(&here))?, optional(std::fs::read(&there))?);
+        if a == b {
+            return Ok(());
+        }
+        let read = |t: &Option<Vec<u8>>| Seal::read(t.as_ref()?, &self.id, device, &self.owner);
+        let at = |t| read(t).map(|s| (s.at, s.last));
+        match (at(&a), at(&b)) {
+            (x, y) if x > y => {
+                if !opening {
+                    files::private_dir(there.parent().expect("inside log"))?;
+                    files::replace(&there, &a.expect("it was read"))?;
+                }
+            }
+            (x, y) if x < y && device != self.device => {
+                files::private_dir(here.parent().expect("inside log"))?;
+                files::replace(&here, &b.expect("it was read"))?;
+            }
+            (Some(_), Some(_)) => {}
+            _ if device != self.device => r.problems.push(format!("{name} was altered or damaged")),
+            _ => {}
+        }
+        Ok(())
     }
 
     fn header(&self, folder: &Path, opening: bool, r: &mut Report) -> Result<()> {
         let path = folder.join(HEADER);
         // Without this check, a disk that is not connected would be taken for
         // an empty copy, and written in the wrong place.
-        let there = std::fs::read_to_string(&path).map_err(|_| Error::Damaged("not available now".into()))?;
+        let there = std::fs::read_to_string(&path).map_err(|_| Error::Away)?;
         let here = std::fs::read_to_string(self.root.join(HEADER))?;
         if here == there {
             return Ok(());
         }
-        let mine = Header::parse(&here).ok_or_else(|| Error::Damaged(format!("{HEADER} is damaged")))?;
+        let mine = Header::parse(&here).filter(|h| h.signer.as_ref() == Some(&self.owner));
+        let Some(mine) = mine else {
+            let m = format!("{HEADER} of this computer was altered or damaged, so it was not copied: lock and unlock");
+            r.problems.push(m);
+            return Ok(());
+        };
         let give = match Header::parse(&there) {
-            Some(h) if h.id != self.id => return Err(Error::Damaged("there is another vault in this folder".into())),
+            // Signed by somebody else: nothing is written nor received.
+            Some(Header { signer: Some(by), .. }) if by != self.owner => {
+                return Err(Error::NotYours(folder.display().to_string()));
+            }
+            Some(h) if h.id != self.id => return Err(Error::NotYours(folder.display().to_string())),
+            None | Some(Header { signer: None, .. }) => {
+                if !opening {
+                    r.problems.push(format!("{HEADER} of this copy was altered or damaged, and was repaired"));
+                }
+                true
+            }
             Some(h) if h.revision > mine.revision => {
                 r.problems.push("the password or the recovery key was changed on another device: lock and unlock, with the new password".into());
                 false
@@ -211,8 +271,9 @@ pub fn prepare_copy(root: &Path, folder: &Path) -> Result<PathBuf> {
     let place = place_in(&folder)?;
     let header = place.join(HEADER);
     if header.exists() {
-        if Header::read(&place)?.id != Header::read(&root)?.id {
-            return Err(Error::Damaged("there is another vault in this folder".into()));
+        let (mine, theirs) = (Header::read(&root)?, Header::read(&place)?);
+        if mine.id != theirs.id || theirs.signer.is_some() && mine.signer != theirs.signer {
+            return Err(Error::NotYours(place.display().to_string()));
         }
     } else {
         files::private_dir(&place)?;
@@ -221,14 +282,33 @@ pub fn prepare_copy(root: &Path, folder: &Path) -> Result<PathBuf> {
     Ok(place)
 }
 
-/// Brings a vault back from a copy. Returns the folder of the copy.
-pub fn restore(folder: &Path, root: &Path) -> Result<PathBuf> {
+/// What came back from a copy.
+pub struct Restored {
+    pub folder: PathBuf,
+    /// Tells this vault from any other. Nothing if its signature is broken.
+    pub code: Option<String>,
+    /// When a device last declared, signed, what it had written.
+    pub at: Option<u64>,
+}
+
+/// Brings a vault back from a copy.
+pub fn restore(folder: &Path, root: &Path) -> Result<Restored> {
     if root.join(HEADER).exists() {
         return Err(Error::Damaged("there is already a vault here".into()));
     }
     let folder = place_in(&folder.canonicalize()?)?;
     let header = std::fs::read(folder.join(HEADER)).map_err(|_| Error::Damaged("there is no vault in it".into()))?;
-    Header::read(&folder)?;
+    let Header { id, signer, .. } = Header::read(&folder)?;
+    let mut at = None;
+    for device in files::devices(&folder.join("log"))? {
+        let name = Path::new("log").join(format!("{device:016x}")).join(owner::SEAL);
+        let Some(text) = optional(std::fs::read(folder.join(&name)))? else { continue };
+        if let Some(seal) = signer.as_ref().and_then(|by| Seal::read(&text, &id, device, by)) {
+            at = at.max(Some(seal.at));
+            files::private_dir(root.join(&name).parent().expect("inside log"))?;
+            files::replace(&root.join(&name), &text)?;
+        }
+    }
     for (device, number, path) in files::segments(&folder.join("log"), &mut Vec::new())? {
         let dir = root.join("log").join(format!("{device:016x}"));
         files::private_dir(&dir)?;
@@ -237,7 +317,7 @@ pub fn restore(folder: &Path, root: &Path) -> Result<PathBuf> {
     files::private_dir(root)?;
     // Last, so that an interrupted restore is not taken for a whole vault.
     files::replace(&root.join(HEADER), &header)?;
-    Ok(folder)
+    Ok(Restored { folder, code: signer.map(|s| owner::code(&s)), at })
 }
 
 #[cfg(test)]

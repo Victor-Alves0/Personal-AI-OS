@@ -267,14 +267,14 @@ fn when_it_locks_is_a_choice() {
     h.ok("config idle never", "");
     h.ok("config max never", "");
     h.unlock();
-    assert!(h.ok("status", "").ends_with("stays open until you lock it"));
+    assert!(h.ok("status", "").contains("stays open until you lock it"));
     h.ok("lock", "");
     h.ok("config max 2d", "");
     h.unlock();
-    assert!(h.ok("status", "").ends_with("locks in 48 h"));
+    assert!(h.ok("status", "").contains("locks in 48 h"));
     h.ok("lock", "");
     h.ok("unlock --idle 5m", "correct horse\n");
-    assert!(h.ok("status", "").ends_with("locks after 5 min without use"));
+    assert!(h.ok("status", "").contains("locks after 5 min without use"));
 }
 
 #[test]
@@ -325,4 +325,60 @@ fn a_forgotten_password() {
     assert_eq!(h.run(&["recovery"], "correct horse\n").2, "wrong password");
     assert!(h.ok("recovery", "battery staple\n").contains("shown only now"));
     assert!(h.run(&["recover"], &format!("{key}\nsome password\n")).2.contains("not for this vault"));
+}
+
+#[test]
+fn a_false_vault_is_announced_at_once() {
+    let (h, fake) = (Home::empty("owner"), Home::new("owner-fake"));
+    let paper = h.ok("init --memory 19", "correct horse\n");
+    let code = paper.lines().map(str::trim).find(|l| l.len() == 19 && l.matches('-').count() == 3).unwrap();
+    let shared = h.0.join("cloud");
+    std::fs::create_dir_all(&shared).unwrap();
+    h.ok("connect test", "");
+    h.unlock();
+    h.ok("remember Ana prefers tea", "");
+    h.ok(&format!("copy {}", shared.display()), "");
+    assert!(h.ok("status", "").ends_with(code));
+
+    // Somebody swaps the copy. The next answer says so, once, and not a byte
+    // of the person's notes goes there.
+    std::fs::copy(vault_json(&fake), shared.join("vault.json")).unwrap();
+    assert!(h.ok("sync", "").contains("not your vault"));
+    let found = h.mcp("test", &[("search", r#"{"text":"tea"}"#), ("search", r#"{"text":"tea"}"#)]);
+    assert!(found[0].contains("warning for the person") && found[0].contains("not your vault"), "{}", found[0]);
+    assert!(!found[1].contains("warning"));
+
+    // The vault itself is swapped.
+    h.ok("lock", "");
+    let good = std::fs::read(vault_json(&h)).unwrap();
+    std::fs::copy(vault_json(&fake), vault_json(&h)).unwrap();
+    let refused = h.run(&["unlock"], "correct horse\n");
+    assert!(refused.0 == 1 && refused.2.starts_with("WARNING: this is not your vault"), "{}", refused.2);
+    assert!(h.run(&["passwd"], "correct horse\nbattery staple\n").2.starts_with("WARNING"));
+    assert!(h.ok("trust", "correct horse\n").contains("takes this vault as yours"));
+    std::fs::write(vault_json(&h), good).unwrap();
+    assert!(h.ok("trust", "correct horse\n").ends_with(code));
+    h.unlock();
+
+    // Another computer sees the same code.
+    let other = Home::empty("owner-other");
+    std::fs::remove_file(shared.join("vault.json")).unwrap();
+    std::fs::copy(vault_json(&h), shared.join("vault.json")).unwrap();
+    let restored = other.ok(&format!("restore {}", shared.display()), "");
+    assert!(restored.contains(code) && restored.contains("Last written on 20"), "{restored}");
+}
+
+fn vault_json(h: &Home) -> PathBuf {
+    let mut left = vec![h.0.clone()];
+    while let Some(dir) = left.pop() {
+        for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if e.ends_with("vault.json") && !e.starts_with(h.0.join("cloud")) {
+                return e;
+            }
+            if e.is_dir() {
+                left.push(e);
+            }
+        }
+    }
+    panic!("no vault")
 }

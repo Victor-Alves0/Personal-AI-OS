@@ -7,8 +7,8 @@ use crate::settings::{NEVER, Settings};
 use paios_core::Access;
 use paios_core::json::{Json, object};
 use paios_platform::channel::{self, Connection, Listener};
-use paios_vault::{Copier, Seen};
-use std::collections::HashMap;
+use paios_vault::{Copier, Error, Seen};
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,6 +50,8 @@ struct Session {
     copying: Mutex<Copying>,
     /// Something was written and is not in the copies yet.
     changed: (Mutex<bool>, Condvar),
+    /// What the person must know, and goes along with the next answer.
+    alerts: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -57,6 +59,8 @@ struct Copying {
     seen: HashMap<PathBuf, Seen>,
     /// How the last pass went, for each folder.
     last: Vec<(PathBuf, Result<u64, String>)>,
+    /// Said once, until it is solved.
+    told: HashSet<String>,
 }
 
 /// Waits this long after a note, to copy several at once.
@@ -95,6 +99,10 @@ impl Session {
     fn copy(&self) -> String {
         let mut state = guard(&self.copying);
         *guard(&self.changed.0) = false;
+        // At the end the vault was already taken away, and sealed.
+        let sealed = guard(&self.service).as_mut().map_or(Ok(()), Service::seal);
+        let mut found = HashSet::new();
+        found.extend(sealed.and_then(|()| self.copier.check().map_err(|e| e.to_string())).err());
         let folders = Settings::load(&self.dir).map(|s| s.copies).unwrap_or_default();
         let mut last = Vec::new();
         for folder in folders {
@@ -109,13 +117,21 @@ impl Session {
                     if let (false, Some(s)) = (r.received.is_empty(), guard(&self.service).as_mut()) {
                         s.receive(r.received);
                     }
+                    found.extend(r.problems.iter().map(|p| format!("copy in {}: {p}", folder.display())));
                     if r.problems.is_empty() { Ok(now()) } else { Err(r.problems.join("; ")) }
                 }
-                Err(e) => Err(e.to_string()),
+                // A disk left at home is not news.
+                Err(Error::Away) => Err(Error::Away.to_string()),
+                Err(e) => {
+                    found.insert(format!("copy in {}: {e}", folder.display()));
+                    Err(e.to_string())
+                }
             };
             last.push((folder, result));
         }
         state.last = last;
+        guard(&self.alerts).extend(found.difference(&state.told).cloned());
+        state.told = found;
         drop(state);
         self.copies()
     }
@@ -143,6 +159,12 @@ impl Session {
                 std::thread::sleep(SETTLE);
             }
         }
+    }
+
+    /// Adds what the person must know to an answer. An AI passes it on.
+    fn with_alerts(&self, answer: String) -> String {
+        let alerts = std::mem::take(&mut *guard(&self.alerts));
+        alerts.iter().fold(answer, |all, a| format!("{all}\n\nwarning for the person: {a}"))
     }
 
     fn check(&self, password: &str) -> Result<(), String> {
@@ -229,7 +251,11 @@ impl Session {
                             *guard(&self.changed.0) = true;
                             self.changed.1.notify_one();
                         }
-                        if op == Some("status") { a.map(|a| format!("open, {a}\n{}", self.times())) } else { a }
+                        match op {
+                            Some("status") => a.map(|a| self.with_alerts(format!("open, {a}\n{}", self.times()))),
+                            Some("remember" | "search" | "read" | "query" | "forget") => a.map(|a| self.with_alerts(a)),
+                            _ => a,
+                        }
                     }
                 },
             };
@@ -305,6 +331,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         copier,
         copying: Mutex::default(),
         changed: Default::default(),
+        alerts: Mutex::default(),
     });
     let timer = session.clone();
     std::thread::spawn(move || {

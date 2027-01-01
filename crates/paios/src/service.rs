@@ -114,6 +114,12 @@ impl Service {
     /// Leaves everything in order on disk, before closing.
     pub fn finish(&mut self) {
         self.erase_forgotten();
+        let _ = self.seal();
+    }
+
+    /// Signs how far this device has written, for whoever reads the copies.
+    pub fn seal(&mut self) -> Result<(), String> {
+        self.vault.seal(now()).map_err(|e| e.to_string())
     }
 
     pub fn copier(&self) -> paios_vault::Copier {

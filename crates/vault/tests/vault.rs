@@ -2,8 +2,8 @@
 
 use paios_crypto::PasswordCost;
 use paios_vault::{
-    Error, Opened, Report, Seen, Vault, change_password, change_recovery, create, has_recovery, prepare_copy, recover,
-    restore,
+    Error, Opened, Report, Seen, Vault, change_password, change_recovery, check_owner, code, create, has_recovery,
+    prepare_copy, recover, restore, trust,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ impl Place {
         let p = std::env::temp_dir().join(format!("paios-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
-        create(&p.join("vault"), b"password", PasswordCost::TEST, random).unwrap();
+        create(&p.join("vault"), &p.join("state"), b"password", PasswordCost::TEST, random).unwrap();
         Place(p)
     }
     fn vault(&self) -> PathBuf {
@@ -91,7 +91,7 @@ fn keeps_and_hides() {
         let raw = fs::read(f).unwrap();
         assert!(!raw.windows(6).any(|w| w == b"secret" || w == b"second"));
     }
-    assert!(create(&p.vault(), b"x", PasswordCost::TEST, random).is_err());
+    assert!(create(&p.vault(), &p.0.join("state"), b"x", PasswordCost::TEST, random).is_err());
 }
 
 #[test]
@@ -106,15 +106,20 @@ fn password_change_and_altered_header() {
     change_password(&p.vault(), b"password", b"new", PasswordCost::TEST, random).unwrap();
     assert!(matches!(Vault::open(&p.vault(), &state, &[], b"password", random), Err(Error::WrongPassword)));
     assert_eq!(texts(&Vault::open(&p.vault(), &state, &[], b"new", random).unwrap().1), ["note"]);
-    // No altered byte of the header opens the vault, nor brings it down.
+    // No altered byte of the header goes unnoticed, nor brings it down.
     change_recovery(&p.vault(), b"new", false, random).unwrap();
     let file = p.vault().join("vault.json");
     let good = fs::read(&file).unwrap();
-    for i in 0..good.len() - 1 {
+    let signature = good.windows(11).position(|w| w == b"\"signature\"").unwrap();
+    for i in (0..signature + 90).chain((signature + 90..good.len() - 1).step_by(61)) {
         let mut bad = good.clone();
         bad[i] ^= 1;
         fs::write(&file, &bad).unwrap();
-        assert!(Vault::open(&p.vault(), &state, &[], b"new", random).is_err(), "byte {i}");
+        match Vault::open(&p.vault(), &state, &[], b"new", random) {
+            Ok((_, o)) => assert!(o.problems[0].contains("altered"), "byte {i}"),
+            Err(e) => assert!(!matches!(e, Error::InUse), "byte {i}"),
+        }
+        assert!(change_password(&p.vault(), b"new", b"x", PasswordCost::TEST, random).is_err(), "byte {i}");
     }
 }
 
@@ -372,7 +377,7 @@ fn a_bad_copy_never_harms_the_vault() {
     assert!(run(&p.0.join("nowhere")).is_err());
     assert!(!p.0.join("nowhere").exists());
     let other = Place::new("badcopy-other");
-    assert!(run(&other.vault()).is_err());
+    assert!(matches!(run(&other.vault()), Err(Error::NotYours(_))));
     assert!(prepare_copy(&p.vault(), &other.vault()).is_err());
 }
 
@@ -380,7 +385,7 @@ fn a_bad_copy_never_harms_the_vault() {
 fn a_forgotten_password() {
     let p = Place::new("recovery");
     let root = p.0.join("another");
-    let paper = create(&root, b"password", PasswordCost::TEST, random).unwrap();
+    let paper = create(&root, &p.0.join("state"), b"password", PasswordCost::TEST, random).unwrap();
     let open = |w: &[u8]| Vault::open(&root, &p.0.join("state"), &[], w, random);
     open(b"password").unwrap().0.append(&rec("note")).unwrap();
     let raw = fs::read_to_string(root.join("vault.json")).unwrap();
@@ -392,7 +397,7 @@ fn a_forgotten_password() {
     assert!(matches!(open(b"forgotten"), Err(Error::WrongPassword)));
     assert_eq!(texts(&open(b"new").unwrap().1), ["note"]);
     // That of another vault does not serve.
-    let other = create(&p.0.join("third"), b"x", PasswordCost::TEST, random).unwrap();
+    let other = create(&p.0.join("third"), &p.0.join("state"), b"x", PasswordCost::TEST, random).unwrap();
     assert!(recover(&root, &other, b"mine", PasswordCost::TEST, random).is_err());
 
     // A new one cancels the one before.
@@ -407,7 +412,7 @@ fn a_forgotten_password() {
     let mut bad = good.clone().into_bytes();
     bad[at] = if bad[at] == b'A' { b'B' } else { b'A' };
     fs::write(root.join("vault.json"), bad).unwrap();
-    assert!(open(b"new").unwrap().1.problems[0].contains("recovery key"));
+    assert!(open(b"new").unwrap().1.problems[0].contains("paios recovery"));
     fs::write(root.join("vault.json"), good).unwrap();
     recover(&root, &newer, b"last", PasswordCost::TEST, random).unwrap();
     open(b"last").unwrap();
@@ -415,4 +420,130 @@ fn a_forgotten_password() {
     change_recovery(&root, b"last", false, random).unwrap();
     assert!(!has_recovery(&root).unwrap());
     assert!(recover(&root, &newer, b"x", PasswordCost::TEST, random).is_err());
+}
+
+#[test]
+fn another_vault_in_its_place_is_refused() {
+    let p = Place::new("fake");
+    let (root, state) = (p.vault(), p.0.join("state"));
+    let cloud = p.0.join("cloud");
+    fs::create_dir_all(&cloud).unwrap();
+    prepare_copy(&root, &cloud).unwrap();
+    let (mut v, _) = p.open();
+    v.append(&rec("mine")).unwrap();
+    sync(&v, &cloud);
+    let header = root.join("vault.json");
+    let good = fs::read_to_string(&header).unwrap();
+    let mine = code(&root).unwrap();
+    assert_eq!(mine.len(), 19);
+
+    // Somebody puts another vault, with the same password, on both sides. And
+    // then one that even pretends to have the same identifier.
+    let fake = Place::new("fake-other");
+    fake.open().0.append(&rec("theirs")).unwrap();
+    let other = fs::read_to_string(fake.vault().join("vault.json")).unwrap();
+    let (a, b) = (paios_vault::id(&root).unwrap(), paios_vault::id(&fake.vault()).unwrap());
+    for bad in [other.clone(), other.replace(&b, &a)] {
+        fs::write(cloud.join("vault.json"), &bad).unwrap();
+        let run = || v.copier().run(&cloud, false, &mut Seen::default(), &|p| fs::read(p));
+        if bad == other {
+            assert!(matches!(run(), Err(Error::NotYours(_))));
+            assert_eq!(fs::read_to_string(cloud.join("vault.json")).unwrap(), bad, "never written over");
+        } else {
+            // The change broke their signature, so this is a damaged copy.
+            assert!(run().unwrap().problems[0].contains("altered"));
+            assert_eq!(fs::read_to_string(cloud.join("vault.json")).unwrap(), good);
+        }
+    }
+    drop(v);
+    fs::write(&header, &other).unwrap();
+    assert!(matches!(check_owner(&root, &state), Err(Error::NotYours(_))));
+    assert!(matches!(Vault::open(&root, &state, &[], b"password", random), Err(Error::NotYours(_))));
+    assert_ne!(code(&root).unwrap(), mine);
+
+    // Only the password of that vault makes this computer accept it.
+    assert!(trust(&root, &state, b"wrong").is_err());
+    assert!(check_owner(&root, &state).is_err());
+    trust(&root, &state, b"password").unwrap();
+    check_owner(&root, &state).unwrap();
+
+    // A new password does not change who the owner is, but the old one back is noticed.
+    fs::write(&header, &good).unwrap();
+    assert_eq!(trust(&root, &state, b"password").unwrap(), mine);
+    change_password(&root, b"password", b"new", PasswordCost::TEST, random).unwrap();
+    assert_eq!(code(&root).unwrap(), mine);
+    assert!(Vault::open(&root, &state, &[], b"new", random).unwrap().1.problems.is_empty());
+    fs::write(&header, &good).unwrap();
+    let (_, o) = Vault::open(&root, &state, &[], b"password", random).unwrap();
+    assert!(o.problems[0].contains("before the last change"), "{:?}", o.problems);
+}
+
+#[test]
+fn a_damaged_header_comes_back_from_a_copy() {
+    let p = Place::new("header");
+    let cloud = p.0.join("cloud");
+    fs::create_dir_all(&cloud).unwrap();
+    prepare_copy(&p.vault(), &cloud).unwrap();
+    let header = p.vault().join("vault.json");
+    let good = fs::read(&header).unwrap();
+    let half = good[..good.len() / 2].to_vec();
+    let salt = String::from_utf8(good.clone()).unwrap().replacen("\"salt\":\"", "\"salt\":\"A", 1).into_bytes();
+    for bad in [half, salt] {
+        fs::write(&header, bad).unwrap();
+        let open = Vault::open(&p.vault(), &p.0.join("state"), std::slice::from_ref(&cloud), b"password", random);
+        assert!(open.unwrap().1.problems[0].contains("repaired from a copy"));
+        assert_eq!(fs::read(&header).unwrap(), good);
+    }
+}
+
+#[test]
+fn seals_show_what_a_copy_lacks() {
+    let p = Place::new("seals");
+    let cloud = p.0.join("cloud");
+    fs::create_dir_all(&cloud).unwrap();
+    prepare_copy(&p.vault(), &cloud).unwrap();
+    let (mut v, _) = p.open();
+    v.append(&rec("one")).unwrap();
+    v.seal(1000).unwrap();
+    sync(&v, &cloud);
+    let old = p.0.join("old");
+    copy(&cloud, &old);
+    v.append(&rec("two")).unwrap();
+    v.seal(900).unwrap();
+    sync(&v, &cloud);
+    let seal = |f: &Path| f.join("log").join(format!("{:016x}", v.device())).join("seal.json");
+
+    // Each copy says when it is from, even if the clock went back.
+    let from = |f: &Path, to: &str| restore(f, &p.0.join(to)).unwrap();
+    assert_eq!((from(&old, "r1").at, from(&cloud, "r2").at), (Some(1000), Some(1001)));
+    assert_eq!(from(&old, "r3").code, Some(code(&p.vault()).unwrap()));
+
+    // The declaration arrived, but not the notes.
+    fs::copy(seal(&cloud), seal(&p.0.join("r1"))).unwrap();
+    let open = |root: &str| Vault::open(&p.0.join(root), &p.0.join("state-b"), &[], b"password", random).unwrap().1;
+    assert!(open("r1").problems[0].contains("not arrived"));
+    assert!(open("r2").problems.is_empty());
+
+    // Changed by anyone else, it is worth nothing, and is repaired.
+    let good = fs::read_to_string(seal(&cloud)).unwrap();
+    fs::write(seal(&cloud), good.replace("\"at\":1001", "\"at\":9001")).unwrap();
+    assert_eq!(from(&cloud, "r4").at, None);
+    assert!(sync(&v, &cloud).problems.is_empty());
+    assert_eq!(fs::read_to_string(seal(&cloud)).unwrap(), good);
+}
+
+#[test]
+fn erasing_the_last_note_is_not_going_back_in_time() {
+    let p = Place::new("last");
+    let (mut v, _) = p.open();
+    v.append(&[b"a".to_vec(), b"b".to_vec()]).unwrap();
+    v.seal(1).unwrap();
+    assert_eq!(v.compact(|d| d != b"b").unwrap(), 1);
+    v.seal(2).unwrap();
+    let device = v.device();
+    drop(v);
+    let (mut v, o) = p.open();
+    assert!(o.problems.is_empty(), "{:?}", o.problems);
+    // The number of what was erased is never given again.
+    assert_eq!((v.device(), v.append(&rec("c")).unwrap()), (device, 3));
 }

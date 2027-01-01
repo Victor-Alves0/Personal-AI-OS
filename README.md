@@ -90,7 +90,9 @@ paios copies                     # how each one is
 paios restore ~/Dropbox/memory   # on the other computer
 ```
 
-The copies are encrypted and need the same password. They update by themselves while the vault is open, in both directions. Repeat `paios copy` for as many folders as you want: two are better than one, and one of them should usually be disconnected.
+The copies are encrypted and need the same password. They update by themselves while the vault is open, in both directions. Nobody can put a false vault in the place of yours: each one is signed by its owner, and `paios` warns you at once. On a new computer, compare the vault code that `paios restore` shows with the one you wrote down.
+
+Repeat `paios copy` for as many folders as you want: two are better than one, and one of them should usually be disconnected.
 
 ## Measured
 

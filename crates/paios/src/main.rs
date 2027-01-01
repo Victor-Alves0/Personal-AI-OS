@@ -42,6 +42,8 @@ paios: one memory for all your AIs
   paios copies                           where they are and how they are
   paios sync                             update them now
   paios restore FOLDER                   bring the vault from a copy
+  paios trust                            accept the vault that is in the folder
+                                         now, after the warning that it is not yours
 
   paios remember TEXT|-  [--space S] [--tag T]... [--data K=V]...
                          [--until DATE] [--private] [--replaces ID]
@@ -137,6 +139,19 @@ impl Place {
         Ok(())
     }
 
+    /// Refuses a vault put in the place of the person's own, before asking
+    /// for the password.
+    fn mine(&self) -> Result<(), Fail> {
+        self.exists()?;
+        match paios_vault::check_owner(&self.root, &self.state) {
+            Err(e @ paios_vault::Error::NotYours(_)) => {
+                Err(Fail::Other(format!("WARNING: {e}.\nIf you put it there yourself: paios trust")))
+            }
+            // Anything else may still be repaired while opening.
+            _ => Ok(()),
+        }
+    }
+
     fn client(&self) -> Result<Client, Fail> {
         self.exists()?;
         Client::connect(&self.root, &self.state)?.ok_or(Fail::Locked)
@@ -171,7 +186,10 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         "status" => {
             a.end()?;
             match place.client() {
-                Ok(mut c) => Ok(c.ask("status", vec![])?),
+                Ok(mut c) => {
+                    let code = paios_vault::code(&place.root).map_or(String::new(), |c| format!("\nvault code {c}"));
+                    Ok(c.ask("status", vec![])? + &code)
+                }
                 Err(Fail::Locked) => Ok("locked".into()),
                 Err(e) => Err(e),
             }
@@ -203,6 +221,14 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             Ok(if report.is_empty() { NO_COPIES.into() } else { report })
         }
         "restore" => restore(a, &place),
+        "trust" => {
+            a.end()?;
+            place.exists()?;
+            let password = paios_platform::password("Password of this vault").map_err(io)?;
+            let code = paios_vault::trust(&place.root, &place.state, password.as_bytes());
+            forget_text(password);
+            Ok(format!("This computer now takes this vault as yours. Its code: {}", code.map_err(|e| e.to_string())?))
+        }
         "config" => config(a, &place),
         "disconnect" => connect::disconnect(a, &place),
         "clients" => connect::list(a, &place),
@@ -308,6 +334,7 @@ fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
     let off = a.flag("off");
     let folder = PathBuf::from(a.text()?);
     a.end()?;
+    place.mine()?;
     let dir = place.private()?;
     let mut s = Settings::load(&dir)?;
     if off {
@@ -334,7 +361,8 @@ fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
 fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
     let folder = PathBuf::from(a.text()?);
     a.end()?;
-    let folder = paios_vault::restore(&folder, &place.root).map_err(|e| e.to_string())?;
+    let paios_vault::Restored { folder, code, at } =
+        paios_vault::restore(&folder, &place.root).map_err(|e| e.to_string())?;
     // From now on, both computers meet in that folder.
     let dir = place.private()?;
     let mut s = Settings::load(&dir)?;
@@ -342,7 +370,15 @@ fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
         s.copies.push(folder);
         s.save(&dir)?;
     }
-    Ok(format!("Vault restored in {}\nOpen it, with the same password: paios unlock", place.root.display()))
+    let signed = match code {
+        Some(code) => format!("Vault code: {code}. It must be the one you wrote down."),
+        None => "WARNING: vault.json was altered or damaged in that copy.".into(),
+    };
+    let from = at.map_or(String::new(), |at| format!("Last written on {}, in UTC.\n", time::date(at)));
+    Ok(format!(
+        "Vault restored in {}\n{from}{signed}\nOpen it, with the same password: paios unlock",
+        place.root.display()
+    ))
 }
 
 fn filters(a: &mut Args) -> Vec<(String, Json)> {
@@ -388,13 +424,14 @@ fn init(a: &mut Args, place: &Place) -> Result<String, Fail> {
         eprintln!("Nobody else can open the vault. You will also get a recovery key.");
     }
     let password = new_password()?;
-    let made = paios_vault::create(&place.root, password.as_bytes(), cost, paios_platform::random);
+    let made = paios_vault::create(&place.root, &place.state, password.as_bytes(), cost, paios_platform::random);
     forget_text(password);
     let key = made.map_err(|e| e.to_string())?;
-    Ok(format!("Vault created in {}\n\n{}\n\nOpen it with: paios unlock", place.root.display(), on_paper(&key)))
+    Ok(format!("Vault created in {}\n\n{}\n\nOpen it with: paios unlock", place.root.display(), on_paper(&key, place)))
 }
 
 fn unlock(a: &mut Args, place: &Place) -> Result<String, Fail> {
+    place.mine()?;
     let Limits { idle, total } = Settings::load(&place.private()?)?.limits()?;
     let time = |v: Option<String>, default| v.map_or(Ok(default), |v| limit(&v)).map_err(Fail::Usage);
     let limits = Limits { idle: time(a.one("idle"), idle)?, total: time(a.one("max"), total)? };
@@ -413,6 +450,7 @@ fn unlock(a: &mut Args, place: &Place) -> Result<String, Fail> {
 fn passwd(mut a: Args, place: &Place) -> Result<String, Fail> {
     let cost = cost(&mut a)?;
     a.end()?;
+    place.mine()?;
     let old = paios_platform::password("Current password").map_err(|e| e.to_string())?;
     let new = new_password()?;
     let r = paios_vault::change_password(&place.root, old.as_bytes(), new.as_bytes(), cost, paios_platform::random);
@@ -423,12 +461,14 @@ fn passwd(mut a: Args, place: &Place) -> Result<String, Fail> {
     Ok("Password changed. Copies made before still open with the old one.".into())
 }
 
-fn on_paper(key: &str) -> String {
+fn on_paper(key: &str, place: &Place) -> String {
+    let code = paios_vault::code(&place.root).unwrap_or_default();
     format!(
         "Recovery key, shown only now:\n\n    {key}\n\n\
-         Write it on paper and keep it away from this computer. Whoever has it and\n\
-         a copy of the vault can read everything. Without it, a forgotten password\n\
-         means losing the vault."
+         Vault code, not a secret, which tells your vault from a false one:\n\n    {code}\n\n\
+         Write both on paper and keep them away from this computer. Whoever has\n\
+         the key and a copy of the vault can read everything. Without the key, a\n\
+         forgotten password means losing the vault."
     )
 }
 
@@ -440,7 +480,7 @@ fn tell_copies(place: &Place) {
 fn recover(mut a: Args, place: &Place) -> Result<String, Fail> {
     let cost = cost(&mut a)?;
     a.end()?;
-    place.exists()?;
+    place.mine()?;
     // Shown while typed: it is long, and it was copied from paper.
     if std::io::stdin().is_terminal() {
         eprint!("Recovery key: ");
@@ -459,14 +499,14 @@ fn recover(mut a: Args, place: &Place) -> Result<String, Fail> {
 fn recovery(mut a: Args, place: &Place) -> Result<String, Fail> {
     let off = a.flag("off");
     a.end()?;
-    place.exists()?;
+    place.mine()?;
     let password = paios_platform::password("Password").map_err(|e| e.to_string())?;
     let r = paios_vault::change_recovery(&place.root, password.as_bytes(), !off, paios_platform::random);
     forget_text(password);
     let key = r.map_err(|e| e.to_string())?;
     tell_copies(place);
     Ok(match key {
-        Some(key) => format!("The recovery key before this one no longer works.\n\n{}", on_paper(&key)),
+        Some(key) => format!("The recovery key before this one no longer works.\n\n{}", on_paper(&key, place)),
         None => "No recovery key now. A forgotten password means losing the vault.".into(),
     })
 }

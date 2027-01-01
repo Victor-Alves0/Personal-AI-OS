@@ -45,6 +45,19 @@ pub fn replace(path: &Path, content: &[u8]) -> Result<()> {
     sync_dir(dir)
 }
 
+/// The devices that have a folder, even an empty one.
+pub fn devices(log: &Path) -> Result<Vec<u64>> {
+    if !log.exists() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for dir in fs::read_dir(log)? {
+        let name = dir?.file_name().to_string_lossy().into_owned();
+        found.extend(u64::from_str_radix(&name, 16).ok().filter(|_| name.len() == 16));
+    }
+    Ok(found)
+}
+
 /// Every log file, by device and number.
 pub fn segments(log: &Path, problems: &mut Vec<String>) -> Result<Vec<(u64, u64, PathBuf)>> {
     let mut found = Vec::new();
@@ -69,6 +82,7 @@ pub fn segments(log: &Path, problems: &mut Vec<String>) -> Result<Vec<(u64, u64,
                     numbers.push(n);
                     found.push((device, n, path));
                 }
+                None if file == crate::owner::SEAL => {}
                 // Left by an interrupted replacement, or set aside by us.
                 None if file.ends_with(".new") || file.ends_with(".damaged") => {}
                 // Sync programs leave copies like this when two sides changed.

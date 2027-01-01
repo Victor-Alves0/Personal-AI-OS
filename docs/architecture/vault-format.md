@@ -1,4 +1,4 @@
-# Vault format, version 1
+# Vault format, version 2
 
 Everything needed to read a vault without this program.
 
@@ -8,7 +8,8 @@ vault/
 └── log/
     └── <device>/            16 hexadecimal digits
         ├── 000001.jsonl     finished
-        └── 000002.jsonl     in use
+        ├── 000002.jsonl     in use
+        └── seal.json        how far this device has written, signed
 ```
 
 Binary values are base64, standard alphabet, **without padding**. Integers inside cryptographic inputs are little-endian.
@@ -17,17 +18,20 @@ Binary values are base64, standard alphabet, **without padding**. Integers insid
 
 - `H(key, data, n)`: BLAKE2b with an `n`-byte digest, keyed when `key` is given (RFC 7693).
 - `seal(key, salt, context, text)`: ChaCha20-Poly1305 (RFC 8439) with key `H(key, salt, 32)`, a nonce of 12 zeros and `context` as associated data. `salt` is 24 random bytes, new every time, so each derived key encrypts one thing only. The result is the ciphertext followed by the 16-byte tag.
+- `sign(purpose, text)`: Ed25519 (RFC 8032) and ML-DSA-65 (FIPS 204, with the context `paios owner 1`), one after the other, both over `"paios owner 1" ‖ 0 ‖ purpose ‖ 0 ‖ H(public keys, 64) ‖ H(text, 64)`. **Valid only if both are.**
 
 ## `vault.json`
 
 ```json
-{"format":1,"vault":"<32 hex>","cipher":"blake2b-chacha20poly1305",
+{"format":2,"vault":"<32 hex>","cipher":"blake2b-chacha20poly1305",
  "password":{"algorithm":"argon2id","memory_kib":262144,"passes":3,"lanes":4,
-             "salt":"…","seal":"…","key":"…"}}
+             "salt":"…","seal":"…","key":"…"},
+ "recovery":{"seal":"…","key":"…"},
+ "signature":{"algorithm":"ed25519+ml-dsa-65","owner":"…","value":"…"}}
 ```
 
 1. `lock = Argon2id(password, salt)`, version 0x13, 32 bytes, with the settings shown.
-2. `vault key = open(lock, seal, context, key)`, where `context` is the text `paios vault 1 <vault> argon2id <memory_kib> <passes> <lanes>`.
+2. `vault key = open(lock, seal, context, key)`, where `context` is the text `paios vault 2 <vault> argon2id <memory_kib> <passes> <lanes>`.
 3. `records key = H(vault key, "records", 32)`.
 
 Changing any of these fields makes step 2 fail. Changing the password rewrites only this file.
@@ -36,17 +40,19 @@ After the first change of password or recovery key there is also `"rev":n`, the 
 
 ### Recovery key
 
-Optional, at the end of `vault.json`:
-
-```json
-"recovery":{"seal":"…","key":"…","check":"…"}
-```
-
-On paper it is 40 letters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, in groups of five: 24 random bytes, and the first byte of `H(secret, 32)` to catch mistakes. `O` reads as `0`, `I` and `L` as `1`.
+The field `recovery` is optional. On paper it is 40 letters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, in groups of five: 24 random bytes, and the first byte of `H(secret, 32)` to catch mistakes. `O` reads as `0`, `I` and `L` as `1`.
 
 - `lock = H(secret, "recovery", 32)`
 - `vault key = open(lock, seal, "paios recovery 1 <vault>", key)`
-- `check = H(H(vault key, "recovery check", 32), seal ‖ key, 16)` shows, when opening with the password, that this part is undamaged.
+
+### Signature of the owner
+
+- The signing keys are not stored. Their 32-byte seeds are `H(vault key, "owner ed25519", 32)` and `H(vault key, "owner ml-dsa-65", 32)`, so they belong to the vault, not to a computer, and a new password does not change them.
+- `owner` is the Ed25519 public key followed by the ML-DSA-65 one: 32 + 1952 bytes. `value` is the two signatures: 64 + 3309 bytes.
+- `signature` is always the last field. What is signed, with the purpose `vault.json`, is the same text without it, with no spaces and no line break.
+- The **vault code** that people compare is `H(owner, 10)` in 16 letters of the alphabet above.
+
+Each computer keeps, outside the vault, the owner it knows for each folder. A vault signed by another owner is refused before asking for the password.
 
 **Without `vault.json`, not even the right password opens the vault.** Every copy must include it.
 
@@ -55,7 +61,7 @@ On paper it is 40 letters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, in groups of fi
 The first line identifies the file and is not encrypted:
 
 ```json
-{"paios":1,"vault":"<32 hex>","device":"<16 hex>","segment":1,"cipher":"blake2b-chacha20poly1305"}
+{"paios":2,"vault":"<32 hex>","device":"<16 hex>","segment":1,"cipher":"blake2b-chacha20poly1305"}
 ```
 
 When a file is rewritten to leave out what was forgotten, `"rev":n` comes last in this line and grows by one. Between two healthy copies of a file, the greater `rev` is the newer; with the same `rev`, the longer.
@@ -70,6 +76,14 @@ Each following line is a record:
 - `d = seal(records key, s, context, previous ‖ content)`.
 - `context = H(first line without the line break, 32) ‖ n` as 8 bytes. A record moved to another file or position does not open.
 - `previous` is the tag of the record before it in the same file, or 16 zeros. It reveals removed records.
+
+## Seals
+
+```json
+{"paios":2,"vault":"<32 hex>","device":"<16 hex>","last":12,"at":1798761600,"signature":{…}}
+```
+
+Each device signs, with the purpose `seal.json`, the number of its last record still in the files and when. Between two valid seals, the one with the later `at` wins. Fewer records than `last` means that the copy is incomplete. An old copy is complete in itself, and only its date shows that it is old.
 
 ## Content
 
@@ -93,6 +107,8 @@ Each following line is a record:
 | Last line without a line break | Power cut in a write never confirmed | Discard it |
 | Whole line that does not open | Damage or tampering | Report it, read the others, never erase it |
 | A number missing among the files | Lost file | Report it |
+| `vault.json` without a valid signature | Damage or tampering | Take it from a copy. The password still proves the key |
+| `vault.json` with the signature of another owner | It is not this vault | Do not use it, nor write in it |
 | Less than this device once wrote | An older copy was restored | Continue as a **new device** |
 
 ## What an encrypted vault still reveals
