@@ -238,7 +238,7 @@ The interface will let people see, show and maintain their data. It stays outsid
 | **1. Foundation** | Builds and passes tests on Linux, Windows and macOS; format documented | Done |
 | **2. Vault** | Interrupting a write at any byte loses no confirmed record | Done |
 | **3. Memory** | The five operations work in the terminal | Done |
-| **4. AIs** | Claude Code and Codex read and write the same memory | Done |
+| **4. LLMs** | Claude Code and Codex read and write the same memory | Done |
 | **5. Copies and sync** | Vault restored on another computer, from each destination | Done |
 | **6. Search by meaning** | Measured gain over the word search | Next; measured, not built |
 | **7. Interface** | To be defined, with the local HTTP it needs | |
