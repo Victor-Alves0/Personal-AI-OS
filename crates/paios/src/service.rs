@@ -7,9 +7,9 @@ use paios_core::event::{self, Event};
 use paios_core::json::{Json, object};
 use paios_core::query::{Condition, Query, plain};
 use paios_core::store::{Doc, Plan};
-use paios_core::{Access, Body, Draft, Filter, Id, Note, Store, Strength, VersionId, text, time};
+use paios_core::{Access, Body, Draft, Filter, Folder, Id, Note, Store, Strength, VersionId, text, time};
 use paios_vault::{Random, Record, Vault};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,6 +27,8 @@ pub struct Service {
     random: Random,
     /// Something was forgotten and is still written in this device's files.
     erase: bool,
+    /// What the notes of an import are called here, for those that cite them.
+    imported: HashMap<Id, Id>,
     pub problems: Vec<String>,
 }
 
@@ -53,7 +55,7 @@ impl Service {
         let mut store = Store::default();
         store.load(events);
         let erase = mine.iter().any(|id| store.is_forgotten(id));
-        let mut s = Service { vault, store, random, erase, problems };
+        let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems };
         s.erase_forgotten();
         Ok(s)
     }
@@ -136,6 +138,9 @@ impl Service {
             "revert" => self.revert(access, request),
             "import" => self.import(access, request),
             "export" => self.export(access, request),
+            "notes" => self.notes(access, request),
+            "revisions" => self.revisions(access, request),
+            "folder" => self.folder(access, request),
             "status" => Ok(self.status()),
             other => Err(format!("unknown operation {other}")),
         }
@@ -158,7 +163,13 @@ impl Service {
     }
 
     fn remember(&mut self, access: &Access, r: &Json) -> Answer {
-        let note = event::note_from(r).map_err(|e| e.to_string())?;
+        // The beginning of each identifier is enough.
+        let from = list(r, "from")?;
+        let from = from.iter().map(|id| self.store.resolve(access, id).map_err(|e| e.to_string()));
+        let from = from.collect::<Result<Vec<_>, _>>()?;
+        let fields = r.obj().unwrap_or(&[]).iter().filter(|(k, _)| k != "from").cloned().collect();
+        let mut note = event::note_from(&Json::Obj(fields)).map_err(|e| e.to_string())?;
+        note.from = from;
         let replaces = r.get("replaces").and_then(Json::str).map(String::from);
         let plan = self.store.plan(access, Draft { note, replaces }, self.fresh()?, now());
         match plan.map_err(|e| e.to_string())? {
@@ -262,7 +273,7 @@ impl Service {
                 let d = found.last().expect("a memory has at least one version");
                 self.bring(access, d.id, d.note.clone())
             }
-            Some("search" | "read" | "query") => {
+            Some("search" | "read" | "query" | "notes") => {
                 std::mem::swap(&mut self.store, &mut past);
                 let answer = self.answer(access, r);
                 std::mem::swap(&mut self.store, &mut past);
@@ -318,6 +329,11 @@ impl Service {
                     if !value.is_empty() {
                         let _ = write!(out, " {name}={value}");
                     }
+                }
+                let origins = n.from.iter().filter(|id| self.store.resolve(access, &id.text()).is_ok());
+                let origins: Vec<String> = origins.map(|id| self.store.short(id)).collect();
+                if !origins.is_empty() {
+                    let _ = write!(out, " from={}", origins.join(","));
                 }
                 if let Some(u) = n.until {
                     let _ = write!(out, " until={}", time::date(u));
@@ -390,13 +406,21 @@ impl Service {
         let mut skipped = 0;
         for (i, j) in notes.iter().enumerate() {
             let fail = |e: paios_core::Error| format!("note {}: {e}", i + 1);
-            let note = event::note_from(j).map_err(fail)?;
+            let mut note = event::note_from(j).map_err(fail)?;
+            note.from = note.from.iter().filter_map(|id| self.imported.get(id).copied()).collect();
+            let old = j.get("id").and_then(Json::str).and_then(Id::parse);
             let at = j.get("at").and_then(Json::int).unwrap_or_else(now);
             match self.store.plan(access, Draft { note, replaces: None }, self.fresh()?, at).map_err(fail)? {
-                Plan::Exists(_) => skipped += 1,
+                Plan::Exists(id) => {
+                    self.imported.extend(old.map(|old| (old, id)));
+                    skipped += 1;
+                }
                 Plan::Write(mut e) => {
                     if let Some(by) = j.get("by").and_then(Json::str).filter(|b| b.len() <= 64) {
                         e.by = by.into();
+                    }
+                    if let (Some(old), Body::Put { id, .. }) = (old, &e.body) {
+                        self.imported.insert(old, *id);
                     }
                     events.push(e);
                 }
@@ -424,6 +448,54 @@ impl Service {
         }
         let next = if rest.peek().is_some() { n.to_string() } else { "end".into() };
         Ok(format!("{next}\n{out}"))
+    }
+
+    /// Everything there is to show, a part at a time, like `export`. Each note
+    /// also tells how many versions it has had, in `v`.
+    fn notes(&mut self, access: &Access, r: &Json) -> Answer {
+        let from = number(r, "from")?.unwrap_or(0);
+        let all = Filter::default();
+        let (mut out, mut n) = (String::new(), from);
+        if from == 0 {
+            for f in self.store.folders() {
+                let f = [("folder", &f.name), ("icon", &f.icon), ("color", &f.color)];
+                let _ = writeln!(out, "{}", object(f.map(|(k, v)| (k, v.as_str().into()))));
+            }
+        }
+        let mut rest = self.store.list(access, &all).skip(from).peekable();
+        while out.len() < 1 << 20
+            && let Some(d) = rest.next()
+        {
+            let Json::Obj(mut f) = event::export(&d.id, d.at, &d.by, &d.note) else { unreachable!() };
+            f.push(("v".into(), u64::from(self.store.versions(&d.id)).into()));
+            let _ = writeln!(out, "{}", Json::Obj(f));
+            n += 1;
+        }
+        let next = if rest.peek().is_some() { n.to_string() } else { "end".into() };
+        Ok(format!("{next}\n{out}"))
+    }
+
+    /// Every version of a note, whole, oldest first, one per line.
+    fn revisions(&mut self, access: &Access, r: &Json) -> Answer {
+        let (_, all) = self.all_versions(access, need(r, "id")?)?;
+        let lines = all.iter().filter_map(|e| match &e.body {
+            Body::Put { id, note, .. } => Some(event::export(id, e.at, &e.by, note).to_string()),
+            _ => None,
+        });
+        Ok(lines.collect::<Vec<_>>().join("\n"))
+    }
+
+    fn folder(&mut self, access: &Access, r: &Json) -> Answer {
+        let text = |k: &str| r.get(k).and_then(Json::str).unwrap_or("").to_string();
+        let gone = r.get("gone").and_then(Json::bool).unwrap_or(false);
+        let f = Folder { name: need(r, "name")?.into(), icon: text("icon"), color: text("color"), gone };
+        let e = self.store.plan_folder(access, f, now()).map_err(|e| e.to_string())?;
+        self.write(vec![e])?;
+        Ok("saved".into())
+    }
+
+    pub fn has_private(&self) -> bool {
+        self.store.has_private()
     }
 
     pub fn status(&self) -> String {

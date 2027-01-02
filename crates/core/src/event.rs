@@ -74,6 +74,19 @@ pub struct Note {
     pub until: Option<u64>,
     /// Never handed to a client without that permission.
     pub private: bool,
+    /// Memories that led to this one.
+    pub from: Vec<Id>,
+}
+
+/// How a folder looks. A folder is the name of a space, and `a/b` is inside
+/// `a`. The note says where it is, so this is never needed to read it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Folder {
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    /// No longer wanted.
+    pub gone: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +98,8 @@ pub enum Body {
         /// Also from the earlier versions kept in the copies.
         everywhere: bool,
     },
+    /// The most recent one for each name wins.
+    Folder(Folder),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +135,17 @@ impl Event {
                     put("everywhere", true.into());
                 }
             }
+            Body::Folder(x) => {
+                put("folder", x.name.as_str().into());
+                for (k, v) in [("icon", &x.icon), ("color", &x.color)] {
+                    if !v.is_empty() {
+                        put(k, v.as_str().into());
+                    }
+                }
+                if x.gone {
+                    put("gone", true.into());
+                }
+            }
         }
         Json::Obj(f).to_string()
     }
@@ -147,6 +173,11 @@ impl Event {
                 }
             };
             Body::Put { id, replaces, note: note_from(&j)? }
+        } else if let Some(name) = j.get("folder").and_then(Json::str) {
+            known.extend(["folder", "icon", "color", "gone"]);
+            let text = |k| j.get(k).and_then(Json::str).unwrap_or("").to_string();
+            let gone = j.get("gone").and_then(Json::bool).unwrap_or(false);
+            Body::Folder(Folder { name: name.into(), icon: text("icon"), color: text("color"), gone })
         } else {
             return invalid("unknown kind of event, written by a newer version?");
         };
@@ -160,7 +191,7 @@ impl Event {
     }
 }
 
-const NOTE_FIELDS: [&str; 6] = ["text", "space", "tags", "data", "until", "private"];
+const NOTE_FIELDS: [&str; 7] = ["text", "space", "tags", "data", "until", "private", "from"];
 
 /// Empty fields are left out.
 pub fn note_fields(n: &Note) -> Vec<(String, Json)> {
@@ -182,6 +213,9 @@ pub fn note_fields(n: &Note) -> Vec<(String, Json)> {
     if n.private {
         put("private", true.into());
     }
+    if !n.from.is_empty() {
+        put("from", Json::Arr(n.from.iter().map(|id| id.text().into()).collect()));
+    }
     f
 }
 
@@ -193,6 +227,7 @@ pub fn note_from(j: &Json) -> Result<Note> {
         }
     }
     let tags = |v: &Json| v.arr()?.iter().map(|t| t.str().map(String::from)).collect::<Option<Vec<_>>>();
+    let ids = |v: &Json| v.arr()?.iter().map(|t| t.str().and_then(Id::parse)).collect::<Option<Vec<_>>>();
     Ok(Note {
         text: field(j, "text", Json::str)?.unwrap_or("").into(),
         space: field(j, "space", Json::str)?.unwrap_or("").into(),
@@ -200,6 +235,7 @@ pub fn note_from(j: &Json) -> Result<Note> {
         data: field(j, "data", Json::obj)?.unwrap_or(&[]).to_vec(),
         until: field(j, "until", Json::int)?,
         private: field(j, "private", Json::bool)?.unwrap_or(false),
+        from: field(j, "from", ids)?.unwrap_or_default(),
     })
 }
 
@@ -237,13 +273,17 @@ mod tests {
             data: vec![("amount".into(), Json::Num(1.5))],
             until: Some(9),
             private: true,
+            from: vec![Id([3; 10])],
         };
+        let folder = Folder { name: "work/x".into(), icon: "bag".into(), color: "#3db4ff".into(), gone: false };
         let replaces = vec![VersionId { device: u64::MAX, seq: 3 }];
         for body in [
             Body::Put { id, replaces, note },
             Body::Put { id, replaces: vec![], note: Note { text: "x".into(), ..Note::default() } },
             Body::Forget { id, everywhere: false },
             Body::Forget { id, everywhere: true },
+            Body::Folder(folder.clone()),
+            Body::Folder(Folder { gone: true, icon: String::new(), color: String::new(), ..folder }),
         ] {
             let e = Event { clock: 4, at: 5, by: "me".into(), body };
             assert_eq!(Event::decode(&e.encode()).unwrap(), e);

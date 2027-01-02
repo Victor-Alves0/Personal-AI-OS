@@ -235,7 +235,44 @@ impl Session {
             }
             Err(e) => format!("{}: {e}", place.0),
         };
-        guard(&self.copying).last.iter().map(line).collect::<Vec<_>>().join("\n")
+        self.current(&guard(&self.copying).last).iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    /// How the last pass went for the places that are still copies: one may have
+    /// been removed since.
+    fn current(&self, last: &[(Place, Result<u64, String>)]) -> Vec<(Place, Result<u64, String>)> {
+        let kept = Settings::load(&self.dir).map(|s| s.copies).unwrap_or_default();
+        last.iter().filter(|(p, _)| kept.contains(p)).cloned().collect()
+    }
+
+    /// What a screen needs to know now and then. Only counts as use when the
+    /// person was in front of it.
+    fn look(&self, private: bool, r: &Json) -> Result<String, String> {
+        if r.get("active").and_then(Json::bool) == Some(true) {
+            *guard(&self.used) = Moment::now();
+        }
+        let hidden = !private && guard(&self.service).as_ref().is_some_and(Service::has_private);
+        let allowed = guard(&self.allowed).clone().into_keys().filter(|n| self.is_allowed(n));
+        // While a slow copy is going on, its place has nothing to say.
+        let last = self.copying.try_lock().map(|c| self.current(&c.last));
+        let copies = last.as_ref().map_or(Json::Null, |last| {
+            let one = |(place, result): &(Place, Result<u64, String>)| {
+                let (k, v) = match result {
+                    Ok(at) => ("at", (*at).into()),
+                    Err(e) => ("error", e.as_str().into()),
+                };
+                object([("place", place.0.as_str().into()), (k, v)])
+            };
+            Json::Arr(last.iter().map(one).collect())
+        });
+        let state = object([
+            ("changes", self.changes.load(Relaxed).into()),
+            ("private", private.into()),
+            ("hidden", hidden.into()),
+            ("allowed", Json::Arr(allowed.map(Json::Str).collect())),
+            ("copies", copies),
+        ]);
+        Ok(state.to_string())
     }
 
     /// Copies soon after each change, and looks for news now and then.
@@ -304,7 +341,8 @@ impl Session {
         let private = match r.get("password").and_then(Json::str) {
             _ if is_client => self.is_allowed(&base.name),
             Some(p) => self.check(p).map(|()| true)?,
-            None => false,
+            // Shown before, on this same connection.
+            None => base.private,
         };
         Ok(Access { private, ..base.clone() })
     }
@@ -344,6 +382,20 @@ impl Session {
                         Err("not allowed: only the person can do this".into())
                     }
                     Some("allow") => self.allow(&r),
+                    Some("look") => self.look(access.private, &r),
+                    // Shows private notes until `hide` or the end of this
+                    // connection, which ends by itself when nobody uses it.
+                    Some("reveal") => {
+                        let secret = r.get("password").and_then(Json::str).ok_or("missing password".to_string());
+                        secret.and_then(|p| self.check(p)).map(|()| {
+                            access.private = true;
+                            "shown".into()
+                        })
+                    }
+                    Some("hide") => {
+                        access.private = false;
+                        Ok("hidden".into())
+                    }
                     Some("sync") => Ok(self.copy(Why::Asked)),
                     Some("copies") => Ok(self.copies()),
                     Some("lock") => self.close(Some(&mut c)),
@@ -359,7 +411,7 @@ impl Session {
                             let mut service = guard(&self.service);
                             service.as_mut().ok_or("locked")?.answer(&access, &r)
                         });
-                        if a.is_ok() && matches!(op, Some("remember" | "forget" | "import" | "revert")) {
+                        if a.is_ok() && matches!(op, Some("remember" | "forget" | "import" | "revert" | "folder")) {
                             self.changes.fetch_add(1, Relaxed);
                             *guard(&self.changed.0) = true;
                             self.changed.1.notify_one();
@@ -534,6 +586,8 @@ pub fn unlock(root: &Path, state: &Path, password: &str, limits: &Limits) -> Res
     let mut line = String::new();
     let output = child.stdout.take().expect("piped above");
     std::io::BufReader::new(output).read_line(&mut line).map_err(|e| e.to_string())?;
+    // Whoever goes on running must not keep the remains of the one that ended.
+    std::thread::spawn(move || child.wait());
     open_envelope(&line)
 }
 
@@ -554,10 +608,16 @@ impl Client {
     pub fn ask(&mut self, op: &str, fields: Vec<(String, Json)>) -> Result<String, String> {
         let Json::Obj(mut all) = object([("op", op.into())]) else { unreachable!() };
         all.extend(fields);
-        self.0.send(&Json::Obj(all).to_string()).map_err(|e| e.to_string())?;
-        match self.0.receive().map_err(|e| e.to_string())? {
-            Some(line) => open_envelope(&line),
-            None => Err("the vault was locked meanwhile".into()),
-        }
+        self.forward(&Json::Obj(all))
+    }
+
+    fn forward(&mut self, request: &Json) -> Result<String, String> {
+        self.exchange(request).unwrap_or_else(|| Err("the vault was locked meanwhile".into()))
+    }
+
+    /// Nothing means that the other side is gone.
+    pub fn exchange(&mut self, request: &Json) -> Option<Result<String, String>> {
+        self.0.send(&request.to_string()).ok()?;
+        Some(open_envelope(&self.0.receive().ok()??))
     }
 }

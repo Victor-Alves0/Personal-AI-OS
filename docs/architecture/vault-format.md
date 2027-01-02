@@ -106,13 +106,17 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 
 ```json
 {"clock":7,"at":1798761600,"by":"owner","put":"<id>","replaces":["<device>-<n>"],
- "text":"…","space":"…","tags":["…"],"data":{"amount":12.5},"until":1830297600,"private":true}
+ "text":"…","space":"…","tags":["…"],"data":{"amount":12.5},"until":1830297600,"private":true,"from":["<id>"]}
 {"clock":8,"at":1798761700,"by":"owner","forget":"<id>","everywhere":true}
+{"clock":9,"at":1798761800,"by":"owner","folder":"work/house","icon":"house","color":"#3db4ff"}
 ```
 
 - `id`: 80 random bits in 16 characters of `0123456789abcdefghjkmnpqrstvwxyz`.
 - `clock`: one more than the greatest this device had seen. Events apply in the order `clock`, device, `n`.
 - `replaces`: the versions this one takes the place of. Two versions that do not replace each other are a **conflict**, and both are kept.
+- `space`: the folder. `/` separates folders inside folders, and permission for one includes those inside it.
+- `from`: the notes that led to this one.
+- `folder`: the look of a folder; the last one wins. With `gone`, an empty folder is removed. Folders need no record to exist.
 - `forget` is final, and wins over edits made elsewhere. With `everywhere`, the note must leave the files set aside too.
 - Dates are seconds since 1970, in UTC. Empty fields are left out.
 - A record with an unknown field is reported and skipped, never rewritten.

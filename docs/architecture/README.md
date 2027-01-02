@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.6** · January 1, 2027 · Stages 1 to 5 built
+**Version 0.7** · January 1, 2027 · Stages 1 to 5 and 7 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -31,7 +31,7 @@ A single executable, `paios`, plays three roles:
 | `paios unlock` | Asks for the password and starts the **core** | The vault is open | Built |
 | `paios search` and others | One-off command | The task lasts | Built |
 | `paios mcp` | **Bridge** between an AI and the core | The AI is open | Built |
-| Local HTTP | For the person's own programs | The vault is open | Stage 7 |
+| `paios ui` | The screens, in the browser | The page is open | Built |
 | `paios copy`, `paios sync` | Copies the vault to folders, clouds and repositories | The vault is open | Built |
 
 Claude Code and Codex already know how to start a program by command, so there is no service to install.
@@ -103,6 +103,16 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 Locking, importing and exporting are never offered to an AI. Giving an AI more than it had requires a terminal, so that an AI cannot quietly do it by running the command. Permissions belong to each computer and are kept outside the vault.
 
 The bridge speaks the current version of MCP (2026-07-28) and the four before it. The five tools and their instructions take under 3,000 bytes, checked by a test, because every conversation pays for them.
+
+### The screens
+
+`paios ui` starts a small process that hands out the page and passes its requests to the core. It keeps no notes and no keys, and ends 5 minutes after the page is closed.
+
+- **Only this page is answered.** The address carries a ticket that works once, within a minute. The page trades it for a key, and every request needs that key. Requests from other sites, or under another name for this computer, are refused.
+- **Nothing comes from the internet**, and the browser is told not to allow it. A note with hostile code is shown as text; even if that failed, the code could not run nor send anything out.
+- **The password is typed in the page**, and goes only to this computer. Private notes appear after typing it again, only in that page, until they are hidden or the vault closes.
+- **An AI gets more permission only with the password**, as in the terminal.
+- An open page does not keep the vault open: only somebody using it does.
 
 ## 5. The vault on disk
 
@@ -227,7 +237,8 @@ flowchart LR
 | Copy altered by others | Detected | Authenticated encryption and linked lines |
 | Copy replaced by an older one | In part | It is filled again from the vault. A new computer sees only its date |
 | False vault in the place of the real one | Detected | Signature of the owner, remembered by each computer; the vault code on a new one |
-| Web page trying to reach the local port | Yes | Requires the secret |
+| Web page trying to reach the local port | Yes | Requires a key only our page has; other origins and names are refused |
+| Note with hostile code, on the screen | Yes | Shown as text, and the browser may not run code from a note |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read` |
 | AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
@@ -260,6 +271,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D13 | Recovery key on paper | Nothing; recovery through us or by e-mail | There is no account and no server, and people forget passwords | Keys split among trusted people |
 | D15 | Versions as signed lists in the copies | Whole copies by date; versions in the vault | Almost no space, and a small vault | Notes are edited so much that the log grows too large |
 | D14 | One signature of the owner, derived from the vault key | One key per computer; no signature | Nothing more to store or lose, and every computer is the same person | People share a vault |
+| D16 | Screens in the browser, from a separate small process | A window of our own; a page inside the core | No dependency, works on every system, and who does not use it pays nothing | Phones need their own app |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.
@@ -268,16 +280,13 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 
 | Extension | Enters through | Requires |
 |---|---|---|
-| New AI or program | MCP; later HTTP | `paios connect` |
+| New AI or program | MCP | `paios connect` |
 | New place for copies | `paios copy` | A folder, or a kind of address in `remote.rs` |
 | Search by meaning | New index in `core` | Optional local model |
 | Writing with the vault closed | Inbox | Hybrid public key |
 | Attachments | New folder in the vault | Encryption in blocks |
-| **Visual interface, optional** | Local HTTP | Nothing in the core |
 | Phone | `core`, `vault` and `crypto` as a library | New `platform` |
 | Access away from home | The person's tunnel, such as VPN or SSH | Revisiting D1 |
-
-The interface will let people see, show and maintain their data. It stays outside the core, so whoever does not want it pays nothing for it.
 
 ## 10. Stages
 
@@ -291,4 +300,4 @@ The interface will let people see, show and maintain their data. It stays outsid
 | **4. LLMs** | Claude Code and Codex read and write the same memory | Done |
 | **5. Copies and sync** | Vault restored on another computer, from each destination | Done |
 | **6. Search by meaning** | Measured gain over the word search | Next; measured, not built |
-| **7. Interface** | To be defined, with the local HTTP it needs | |
+| **7. Interface** | Everything the terminal does with notes, AIs and copies, on computers and small screens | Done; to be refined |

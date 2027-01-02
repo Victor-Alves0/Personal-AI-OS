@@ -127,7 +127,7 @@ impl Drop for Listener {
 }
 
 /// Compares without revealing where the difference is.
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |n, (x, y)| std::hint::black_box(n | (x ^ y))) == 0
 }
 

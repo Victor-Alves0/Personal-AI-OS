@@ -9,6 +9,7 @@ mod remote;
 mod service;
 mod session;
 mod settings;
+mod ui;
 
 use args::{Args, data_field, duration};
 use paios_core::json::Json;
@@ -33,6 +34,9 @@ paios: one memory for all your AIs
   paios recover                          new password, with the recovery key
   paios recovery [--off]                 make another recovery key, or have none
 
+  paios ui [--print]                     see and change everything in the browser.
+                                         --print only tells the address
+
   paios connect [AI]...                  give the memory to claude, codex, agy,
                 [--read-only] [--space S]...     gemini, deepseek or another
   paios allow AI [--for 10m]             let it see private notes for a while
@@ -53,7 +57,7 @@ paios: one memory for all your AIs
                                          now, after the warning that it is not yours
 
   paios remember TEXT|-  [--space S] [--tag T]... [--data K=V]...
-                         [--until DATE] [--private] [--replaces ID]
+                         [--until DATE] [--private] [--replaces ID] [--from ID]...
   paios search TEXT      [--space S] [--tag T]... [--since DATE] [--before DATE]
                          [--limit 5] [--excerpt 160]
   paios read ID...       [--from BYTE] [--max 8000]
@@ -70,6 +74,7 @@ paios: one memory for all your AIs
 
 Private notes are left out of search, read, query, forget and export, unless
 --private is given, which asks for the password.
+A space may be inside another, like work/garden: asking for work brings both.
 Dates are YYYY-MM-DD, in UTC. The vault folder can be set with --vault or PAIOS_VAULT.";
 
 /// The vault is closed. Programs can tell it apart from other errors.
@@ -105,6 +110,11 @@ fn main() -> ExitCode {
         let seconds = |s: &str| std::time::Duration::from_secs(s.parse().unwrap_or(0));
         let limits = Limits { idle: seconds(idle), total: seconds(total) };
         session::run(Path::new(root), Path::new(state), limits)
+    }
+    if let [cmd, root, state] = &all[..]
+        && cmd == "serve-ui"
+    {
+        ui::run(Place { root: root.into(), state: state.into() })
     }
     match run(all) {
         Ok(text) => {
@@ -182,6 +192,15 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
         "version" => Ok(format!("paios {}", env!("CARGO_PKG_VERSION"))),
         "init" => init(&mut a, &place),
         "unlock" => unlock(&mut a, &place),
+        "ui" => {
+            let print = a.flag("print");
+            a.end()?;
+            let address = ui::start(&place)?;
+            if !print && paios_platform::browse(&address).is_ok() {
+                return Ok("open in the browser".into());
+            }
+            Ok(format!("Open this address within a minute. It works once:\n{address}"))
+        }
         "passwd" => passwd(a, &place),
         "recover" => recover(a, &place),
         "recovery" => recovery(a, &place),
@@ -419,23 +438,39 @@ fn name(folder: &Path) -> Result<remote::Place, Fail> {
 
 fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
     let off = a.flag("off");
-    let mut copy = destination(&mut a)?;
+    let copy = destination(&mut a)?;
+    if off {
+        remove_copy(place, copy)?;
+        return Ok("no longer updated, its files were left there".into());
+    }
+    let copy = add_copy(place, copy)?;
+    match place.client() {
+        Ok(mut c) => Ok(c.ask("sync", vec![])?),
+        _ => Ok(format!("{}: will be filled at the next unlock", copy.0)),
+    }
+}
+
+fn remove_copy(place: &Place, mut copy: remote::Place) -> Result<(), Fail> {
+    let dir = place.private()?;
+    let mut s = Settings::load(&dir)?;
+    let before = s.copies.len();
+    if !s.copies.contains(&copy) && !copy.is_remote() {
+        copy = name(&std::path::absolute(&copy.0).map_err(|e| e.to_string())?)?;
+    }
+    s.copies.retain(|c| *c != copy);
+    if s.copies.len() == before {
+        return Err(Fail::Other(format!("{} is not a copy, see: paios copies", copy.0)));
+    }
+    s.save(&dir)?;
+    copy.forget(&dir);
+    Ok(())
+}
+
+/// Checks and prepares the place, and gives its full name.
+fn add_copy(place: &Place, mut copy: remote::Place) -> Result<remote::Place, Fail> {
     place.mine()?;
     let dir = place.private()?;
     let mut s = Settings::load(&dir)?;
-    if off {
-        if !copy.is_remote() {
-            copy = name(&std::path::absolute(&copy.0).map_err(|e| e.to_string())?)?;
-        }
-        let before = s.copies.len();
-        s.copies.retain(|c| *c != copy);
-        if s.copies.len() == before {
-            return Err(Fail::Other(format!("{} is not a copy, see: paios copies", copy.0)));
-        }
-        s.save(&dir)?;
-        copy.forget(&dir);
-        return Ok("no longer updated, its files were left there".into());
-    }
     let prepare =
         |folder: &Path| paios_vault::prepare_copy(&place.root, folder).map_err(|e| Fail::Other(e.to_string()));
     if copy.is_remote() {
@@ -450,38 +485,13 @@ fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
         s.copies.push(copy.clone());
         s.save(&dir)?;
     }
-    match place.client() {
-        Ok(mut c) => Ok(c.ask("sync", vec![])?),
-        _ => Ok(format!("{}: will be filled at the next unlock", copy.0)),
-    }
+    Ok(copy)
 }
 
 fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
     let day = a.one("at");
-    let mut copy = destination(&mut a)?;
-    let incoming = place.state.join("incoming");
-    if copy.is_remote() {
-        copy.forget(&incoming);
-        copy.pull(&incoming).map_err(outside)?;
-    }
-    let paios_vault::Restored { folder, code, at } =
-        paios_vault::restore(&copy.folder(&incoming), &place.root, day.as_deref()).map_err(|e| e.to_string())?;
-    // From now on, both computers meet in that place. Except for an earlier
-    // state, which would receive everything since.
-    let dir = place.private()?;
-    if day.is_some() {
-        copy.forget(&incoming);
-    } else {
-        copy.move_to(&incoming, &dir).map_err(|e| e.to_string())?;
-        let mut s = Settings::load(&dir)?;
-        if !copy.is_remote() {
-            copy = name(&folder)?;
-        }
-        if !s.copies.contains(&copy) {
-            s.copies.push(copy);
-            s.save(&dir)?;
-        }
-    }
+    let copy = destination(&mut a)?;
+    let paios_vault::Restored { code, at, .. } = bring(place, copy, day.as_deref())?;
     let signed = match code {
         Some(code) => format!("Vault code: {code}. It must be the one you wrote down."),
         None => "WARNING: vault.json was altered or damaged in that copy.".into(),
@@ -493,6 +503,33 @@ fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
     ))
 }
 
+/// Brings the vault from a copy to this computer.
+fn bring(place: &Place, mut copy: remote::Place, day: Option<&str>) -> Result<paios_vault::Restored, Fail> {
+    let incoming = place.state.join("incoming");
+    if copy.is_remote() {
+        copy.forget(&incoming);
+        copy.pull(&incoming).map_err(outside)?;
+    }
+    let restored = paios_vault::restore(&copy.folder(&incoming), &place.root, day).map_err(|e| e.to_string())?;
+    // From now on, both computers meet in that place. Except for an earlier
+    // state, which would receive everything since.
+    let dir = place.private()?;
+    if day.is_some() {
+        copy.forget(&incoming);
+    } else {
+        copy.move_to(&incoming, &dir).map_err(|e| e.to_string())?;
+        let mut s = Settings::load(&dir)?;
+        if !copy.is_remote() {
+            copy = name(&restored.folder)?;
+        }
+        if !s.copies.contains(&copy) {
+            s.copies.push(copy);
+            s.save(&dir)?;
+        }
+    }
+    Ok(restored)
+}
+
 fn filters(a: &mut Args) -> Vec<(String, Json)> {
     let mut f = vec![("tags".to_string(), a.many("tag"))];
     for k in ["space", "since", "before"] {
@@ -501,12 +538,17 @@ fn filters(a: &mut Args) -> Vec<(String, Json)> {
     f
 }
 
+fn strong(password: &str) -> Result<(), String> {
+    if password.chars().count() < 8 {
+        return Err("Use at least 8 characters. Four or more random words are a good choice.".into());
+    }
+    Ok(())
+}
+
 fn new_password() -> Result<String, Fail> {
     let ask = |p| paios_platform::password(p).map_err(|e| Fail::Other(e.to_string()));
     let first = ask("New password")?;
-    if first.chars().count() < 8 {
-        return Err(Fail::Other("Use at least 8 characters. Four or more random words are a good choice.".into()));
-    }
+    strong(&first)?;
     if std::io::stdin().is_terminal() && ask("Repeat it")? != first {
         return Err(Fail::Other("The passwords are different.".into()));
     }
@@ -634,6 +676,7 @@ fn remember(mut a: Args, place: &Place) -> Result<String, Fail> {
     }
     f.push(("private".into(), a.flag("private").into()));
     f.push(("tags".into(), a.many("tag")));
+    f.push(("from".into(), a.many("from")));
     let mut data = Vec::new();
     for d in a.all("data") {
         data.push(data_field(&d).map_err(Fail::Usage)?);
