@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod channel;
+pub mod screen;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -152,17 +153,7 @@ pub fn detach(command: &mut Command) -> &mut Command {
 
 /// Shows an address in the person's browser.
 pub fn browse(address: &str) -> io::Result<()> {
-    let (program, before): (_, &[&str]) = if cfg!(windows) {
-        ("rundll32", &["url.dll,FileProtocolHandler"])
-    } else if cfg!(target_os = "macos") {
-        ("open", &[])
-    } else {
-        ("xdg-open", &[])
-    };
-    let quiet = std::process::Stdio::null;
-    let mut c = Command::new(program);
-    c.args(before).arg(address).stdin(quiet()).stdout(quiet()).stderr(quiet());
-    if c.status()?.success() { Ok(()) } else { Err(io::Error::other("no browser answered")) }
+    if screen::tab(address).status()?.success() { Ok(()) } else { Err(io::Error::other("no browser answered")) }
 }
 
 /// Stops other programs of the same user from reading this process's memory,

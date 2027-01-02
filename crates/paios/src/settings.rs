@@ -33,6 +33,8 @@ pub struct Settings {
     pub profile: String,
     /// Whether old notes weigh less in the search: `on` or `off`.
     pub aging: String,
+    /// How long the window that asks for the password waits.
+    pub window: String,
 }
 
 impl Settings {
@@ -55,6 +57,7 @@ impl Settings {
             sessions: get("sessions", "90d"),
             profile: get("profile", "on"),
             aging: get("aging", "on"),
+            window: get("window", "2m"),
         })
     }
 
@@ -64,6 +67,7 @@ impl Settings {
         self.sessions()?;
         self.profile()?;
         self.aging()?;
+        self.window()?;
         let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
         let j = object([
             ("idle", self.idle.as_str().into()),
@@ -74,6 +78,7 @@ impl Settings {
             ("sessions", self.sessions.as_str().into()),
             ("profile", self.profile.as_str().into()),
             ("aging", self.aging.as_str().into()),
+            ("window", self.window.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
     }
@@ -113,6 +118,20 @@ impl Settings {
         }
     }
 
+    /// Nothing means that no window is shown.
+    pub fn window(&self) -> Result<Option<Duration>, String> {
+        if self.window == "off" {
+            return Ok(None);
+        }
+        let most = Duration::from_secs(600);
+        let time = duration(&self.window)?;
+        if (1..=most.as_secs()).contains(&time.as_secs()) {
+            Ok(Some(time))
+        } else {
+            Err("the window waits up to 10m, or off".into())
+        }
+    }
+
     pub fn limits(&self) -> Result<Limits, String> {
         Ok(Limits { idle: limit(&self.idle)?, total: limit(&self.max)? })
     }
@@ -120,7 +139,8 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Settings { idle, max, versions, sessions, profile, aging, .. } = self;
-        write!(f, "idle {idle}\nmax {max}\nversions {versions}\nsessions {sessions}\nprofile {profile}\naging {aging}")
+        let Settings { idle, max, versions, sessions, profile, aging, window, .. } = self;
+        write!(f, "idle {idle}\nmax {max}\nversions {versions}\nsessions {sessions}\n")?;
+        write!(f, "profile {profile}\naging {aging}\nwindow {window}")
     }
 }

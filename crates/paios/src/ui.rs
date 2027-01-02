@@ -12,6 +12,7 @@ use crate::clients::{Clients, widens};
 use crate::remote::{self, Trouble};
 use crate::session::{self, Client};
 use crate::settings::Settings;
+use crate::window::Window;
 use crate::{Fail, LOCKED_HINT, Place, connect, skills};
 use paios_core::Access;
 use paios_core::json::{Json, object};
@@ -25,11 +26,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Everything the page needs. Nothing comes from the internet.
-const FILES: [(&str, &str, &[u8]); 8] = [
+const FILES: [(&str, &str, &[u8]); 10] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../ui/app.css")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
     ("/skills.js", "text/javascript; charset=utf-8", include_bytes!("../ui/skills.js")),
+    ("/window.html", "text/html; charset=utf-8", include_bytes!("../ui/window.html")),
+    ("/window.js", "text/javascript; charset=utf-8", include_bytes!("../ui/window.js")),
     ("/languages.js", "text/javascript; charset=utf-8", include_bytes!("../ui/languages.js")),
     ("/font.woff2", "font/woff2", include_bytes!("../ui/font.woff2")),
     ("/font-ext.woff2", "font/woff2", include_bytes!("../ui/font-ext.woff2")),
@@ -67,8 +70,10 @@ const HEAD: u64 = 16 * 1024;
 const BODY: usize = 4 << 20;
 const AT_ONCE: usize = 64;
 
-struct Ui {
-    place: Place,
+pub struct Ui {
+    pub place: Place,
+    /// With it, this is only the window that asks for the password.
+    pub window: Option<Window>,
     /// As the browser must write it, or else a site took over some name.
     host: String,
     key: String,
@@ -83,7 +88,7 @@ struct Ui {
     shelf: Mutex<skills::Shelf>,
 }
 
-fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -110,26 +115,7 @@ pub fn start(place: &Place) -> Result<String, String> {
 /// Runs in the new process.
 pub fn run(place: Place) -> ! {
     paios_platform::harden();
-    let begin = || -> Result<(TcpListener, Ui, String), String> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
-        let host = listener.local_addr().map_err(|e| e.to_string())?.to_string();
-        let ticket = secret()?;
-        let address = format!("http://{host}/#{ticket}");
-        let now = Instant::now();
-        let ui = Ui {
-            place,
-            host,
-            key: secret()?,
-            ticket: Mutex::new(Some(ticket)),
-            began: now,
-            heard: Mutex::new(now),
-            vault: Mutex::default(),
-            busy: AtomicUsize::new(0),
-            shelf: Mutex::default(),
-        };
-        Ok((listener, ui, address))
-    };
-    let (listener, ui, address) = match begin() {
+    let (ui, address) = match begin(place, None) {
         Ok(x) => x,
         Err(e) => {
             println!("{e}");
@@ -137,28 +123,47 @@ pub fn run(place: Place) -> ! {
         }
     };
     println!("{address}");
-    let ui = Arc::new(ui);
-    let timer = ui.clone();
+    while guard(&ui.heard).elapsed() <= ALONE {
+        std::thread::sleep(Duration::from_secs(20));
+    }
+    std::process::exit(0)
+}
+
+/// Starts answering, and gives the address that opens the page.
+pub fn begin(place: Place, window: Option<Window>) -> Result<(Arc<Ui>, String), String> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+    let host = listener.local_addr().map_err(|e| e.to_string())?.to_string();
+    let ticket = secret()?;
+    let address = format!("http://{host}/{}#{ticket}", if window.is_some() { "window.html" } else { "" });
+    let now = Instant::now();
+    let ui = Arc::new(Ui {
+        place,
+        window,
+        host,
+        key: secret()?,
+        ticket: Mutex::new(Some(ticket)),
+        began: now,
+        heard: Mutex::new(now),
+        vault: Mutex::default(),
+        busy: AtomicUsize::new(0),
+        shelf: Mutex::default(),
+    });
+    let all = ui.clone();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(Duration::from_secs(20));
-            if guard(&timer.heard).elapsed() > ALONE {
-                std::process::exit(0)
+            let Ok((stream, _)) = listener.accept() else { continue };
+            if all.busy.fetch_add(1, SeqCst) >= AT_ONCE {
+                all.busy.fetch_sub(1, SeqCst);
+                continue;
             }
+            let ui = all.clone();
+            std::thread::spawn(move || {
+                let _ = ui.serve(stream);
+                ui.busy.fetch_sub(1, SeqCst);
+            });
         }
     });
-    loop {
-        let Ok((stream, _)) = listener.accept() else { continue };
-        if ui.busy.fetch_add(1, SeqCst) >= AT_ONCE {
-            ui.busy.fetch_sub(1, SeqCst);
-            continue;
-        }
-        let ui = ui.clone();
-        std::thread::spawn(move || {
-            let _ = ui.serve(stream);
-            ui.busy.fetch_sub(1, SeqCst);
-        });
-    }
+    Ok((ui, address))
 }
 
 struct Request {
@@ -207,7 +212,7 @@ impl Request {
 }
 
 /// Why something was not done.
-enum No {
+pub enum No {
     Locked,
     Said(String),
 }
@@ -239,17 +244,32 @@ impl From<paios_vault::Error> for No {
     }
 }
 
-type Done = Result<Json, No>;
+pub type Done = Result<Json, No>;
 
-fn done() -> Done {
+pub fn done() -> Done {
     Ok(Json::Bool(true))
 }
 
-fn text<'a>(r: &'a Json, k: &str) -> Result<&'a str, String> {
+pub fn text<'a>(r: &'a Json, k: &str) -> Result<&'a str, String> {
     r.get(k).and_then(Json::str).filter(|s| !s.is_empty()).ok_or_else(|| format!("missing {k}"))
 }
 
+/// A request may have brought the password.
+fn scrub(j: Json) {
+    match j {
+        Json::Str(s) => wipe(&mut s.into_bytes()),
+        Json::Arr(a) => a.into_iter().for_each(scrub),
+        Json::Obj(o) => o.into_iter().for_each(|(_, v)| scrub(v)),
+        _ => {}
+    }
+}
+
 impl Ui {
+    /// Whether the page is there.
+    pub fn entered(&self) -> bool {
+        guard(&self.ticket).is_none()
+    }
+
     fn serve(&self, stream: TcpStream) -> std::io::Result<()> {
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         stream.set_write_timeout(Some(Duration::from_secs(60)))?;
@@ -287,6 +307,7 @@ impl Ui {
                 Err(No::Said(e)) => (200, object([("error", e.into())])),
             }
         };
+        scrub(request);
         reply(&stream, code, "application/json", answer.to_string().as_bytes())
     }
 
@@ -327,6 +348,9 @@ impl Ui {
 
     fn answer(&self, op: &str, r: &Json) -> Done {
         let place = &self.place;
+        if let Some(w) = &self.window {
+            return w.answer(place, op, r);
+        }
         let random = paios_platform::random;
         match op {
             "state" => self.state(),
@@ -401,6 +425,7 @@ impl Ui {
                     ("versions", &mut s.versions),
                     ("sessions", &mut s.sessions),
                     ("profile", &mut s.profile),
+                    ("window", &mut s.window),
                     ("language", &mut s.language),
                 ] {
                     if let Some(new) = r.get(k).and_then(Json::str) {
@@ -483,6 +508,7 @@ impl Ui {
             ("versions", s.versions.into()),
             ("sessions", s.sessions.into()),
             ("profile", s.profile.into()),
+            ("window", s.window.into()),
             ("language", s.language.into()),
             ("ais", Json::Arr(ais.collect())),
             ("copies", texts(&copies)),

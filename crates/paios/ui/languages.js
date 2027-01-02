@@ -1,3 +1,6 @@
+// The AIs, by the names they are connected with.
+const NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Antigravity", deepseek: "DeepSeek" };
+
 // To add a language, copy `pt`, change its name and translate the right side.
 // What is missing appears in English.
 const LANGUAGES = {
@@ -20,6 +23,7 @@ const LANGUAGES = {
       All: "Todas",
       "Also erase from versions": "Apagar também das versões",
       Arrows: "Setas",
+      "Ask for the password in a window": "Pedir a senha em uma janela",
       Author: "Autor",
       Back: "Voltar",
       Board: "Quadro",
@@ -110,8 +114,10 @@ const LANGUAGES = {
       Nodes: "Nós",
       None: "Nenhuma",
       "None connected": "Nenhuma conectada",
+      "needs your memory": "precisa da sua memória",
       "None yet": "Nenhuma ainda",
       "Not all of them": "Nem todas",
+      "Not now": "Agora não",
       "Nothing found": "Nada encontrado",
       "Nothing saved": "Nada gravado",
       now: "agora",
@@ -190,6 +196,7 @@ const LANGUAGES = {
       "wrong password": "Senha errada",
       yesterday: "ontem",
       You: "Você",
+      "You can close this tab": "Pode fechar esta aba",
       "Zoom in": "Aproximar",
       "Zoom out": "Afastar",
       Accept: "Aceitar",

@@ -15,6 +15,7 @@ mod session;
 mod settings;
 mod skills;
 mod ui;
+mod window;
 
 use args::{Args, data_field, duration};
 use paios_core::json::Json;
@@ -66,6 +67,9 @@ paios: one memory for all your AIs
   paios config sessions 90d              how long sessions are kept, never to erase
                                          them, or off to stop recording
   paios config aging off                 old notes stop weighing less in the search
+  paios config window 2m                 how long the window that asks for the
+                                         password waits when an AI needs the
+                                         memory, or off to never show it
   paios restore PLACE    [--at DATE]     bring the vault from a copy
   paios trust                            accept the vault that is in the folder
                                          now, after the warning that it is not yours
@@ -148,6 +152,11 @@ fn main() -> ExitCode {
         && cmd == "serve-ui"
     {
         ui::run(Place { root: root.into(), state: state.into() })
+    }
+    if let [cmd, root, state, client] = &all[..]
+        && cmd == "serve-window"
+    {
+        window::run(Place { root: root.into(), state: state.into() }, client)
     }
     match run(all) {
         Ok(text) => {
@@ -477,19 +486,20 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         [] => return Ok(s.to_string()),
         [name, value] if name == "idle" => s.idle = value.clone(),
         [name, value] if name == "max" => s.max = value.clone(),
-        [name, value] if matches!(name.as_str(), "versions" | "sessions" | "profile" | "aging") => {
+        [name, value] if matches!(name.as_str(), "versions" | "sessions" | "profile" | "aging" | "window") => {
             *(match name.as_str() {
                 "versions" => &mut s.versions,
                 "sessions" => &mut s.sessions,
                 "profile" => &mut s.profile,
-                _ => &mut s.aging,
+                "aging" => &mut s.aging,
+                _ => &mut s.window,
             }) = value.clone();
             s.save(&dir).map_err(Fail::Usage)?;
             return Ok(s.to_string());
         }
         _ => {
             return Err(Fail::Usage(
-                "config takes idle, max, versions, sessions, profile or aging, and a value".into(),
+                "config takes idle, max, versions, sessions, profile, aging or window, and a value".into(),
             ));
         }
     }

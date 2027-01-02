@@ -146,6 +146,8 @@ paios config idle 30m      # without use; 15m unless you change it
 paios config max never     # in total; 8h unless you change it
 ```
 
+When an AI needs the memory and the vault is locked, a small window asks for the password. Press "Not now" and it stays away for a while; `paios config window off` never shows it. In doubt about a window, use `paios unlock` in the terminal.
+
 With `never` in both, the vault stays open until `paios lock` or until the computer restarts.
 
 > What an AI reads goes to the company that runs it. And an AI that can run commands on your computer can also run `paios` as if it were you: only private notes are protected from that. See [security](docs/architecture/README.md#7-security).

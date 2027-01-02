@@ -2255,3 +2255,32 @@ dialog.shelf {
     padding: 0 14px;
   }
 }
+/* The window that asks for the password. */
+.safe b {
+  color: var(--ink);
+  font-weight: 500;
+}
+#wrong {
+  color: var(--red);
+}
+#wrong::first-letter {
+  text-transform: uppercase;
+}
+#wrong:empty {
+  display: none;
+}
+@media (max-height: 300px) {
+  #lock {
+    overflow: auto;
+    padding: 12px 20px;
+  }
+  .safe {
+    gap: 10px;
+  }
+  .safe h1 {
+    font-size: 20px;
+  }
+  .safe .field {
+    height: 44px;
+  }
+}
