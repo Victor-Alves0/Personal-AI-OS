@@ -2,6 +2,7 @@
 // every rule about who may see or do something is there, not here.
 import { secrets } from "./secrets.js";
 import { skills } from "./skills.js";
+import { wiki } from "./wiki.js";
 const $ = (s, e = document) => e.querySelector(s),
   $$ = (s, e = document) => [...e.querySelectorAll(s)],
   esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -61,6 +62,7 @@ const P = {
   leaf: "M5 19C4 9 10 4 20 4c0 10-5 15-13 13M5 20c2-5 5-8 9-10",
   moon: "M19 14A8 8 0 0 1 10 4a8 8 0 1 0 9 10z",
   filter: "M4 6h16M7 12h10M10 18h4",
+  mix: "M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M19 5l2 2-2 2M19 15l2 2-2 2",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
 };
@@ -195,6 +197,7 @@ let N = [],
 const forgetAll = () => {
   SKILLS.forget();
   SECRETS.forget();
+  WIKI.forget();
   N = [];
   SP = Object.create(null);
   LOOK = new Map();
@@ -393,7 +396,7 @@ const reload = async (say1) => {
 };
 /* The same screen, with the new data, where it was. */
 function redraw() {
-  const q = [".rows", ".days", "main.page"],
+  const q = [".rows", ".days", "main.page", ".wk"],
     at = q.map((x) => $(x)?.scrollTop);
   draw();
   q.forEach((x, i) => {
@@ -2418,7 +2421,12 @@ const SECRETS = secrets({
   ais: () => A.map((a) => a.n),
   here: () => S.open && S.at === "secrets",
 });
+const WIKI = wiki({
+  ...{ $, $$, S, F, esc, t, ic, all, full, color, who, dd, fold, loc, editor, draw, redraw, pick, origin, GENERAL },
+  icon: (p) => LOOK.get(p)?.icon || SP[split(p)[0]]?.[3] || "space",
+});
 const PAGE = {
+  wiki: () => WIKI.page(),
   secrets: () => SECRETS.page(),
   skills: () => SKILLS.page(),
   home() {
@@ -2594,6 +2602,7 @@ function refresh() {
 }
 const NAV = [
   ["home", "dash", "Home"],
+  ["wiki", "book", "Wikipedia"],
   ["graph", "graph", "Graph"],
   ["memories", "note", "Memories"],
   ["time", "time", "Timeline"],
@@ -2642,17 +2651,20 @@ function draw() {
         k + (S.at === a ? " on" : ""),
       );
   $("#root").innerHTML = S.open
-    ? `<div id="app" data-at="${S.at}" class="${S.slim ? "slim" : ""}"><nav><div class="row brand"><b>Personal AI OS</b><button class="ib" id="slim" data-do="slim" aria-label="Menu">${ic("panel")}</button></div>${NAV.slice(0, 4).map(go).join("")}${go(NAV[4], "lg")}<hr>${NAV.slice(
-        5,
+    ? `<div id="app" data-at="${S.at}" class="${S.slim ? "slim" : ""}"><nav><div class="row brand"><b>Personal AI OS</b><button class="ib" id="slim" data-do="slim" aria-label="Menu">${ic("panel")}</button></div>${NAV.slice(0, 4).map((n) => go(n)).join("")}${NAV.slice(4, 6).map((n) => go(n, "lg")).join("")}<hr>${NAV.slice(
+        6,
       )
         .map((n) => go(n, "lg"))
         .join(
           "",
-        )}<button class="nb more ${["flow", "llms", "secrets", "skills", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${nb(`data-do="show" aria-pressed="${S.show}"`, "screen", S.show ? "Presenting" : "Present", "lg " + (S.show ? "lit" : ""))}${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
+        )}<button class="nb more ${["time", "flow", "llms", "secrets", "skills", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${nb(`data-do="show" aria-pressed="${S.show}"`, "screen", S.show ? "Presenting" : "Present", "lg " + (S.show ? "lit" : ""))}${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
     : door();
   if (S.open) {
     if (ROOMS.includes(S.at)) refresh();
-    else if (S.at === "home") {
+    else if (S.at === "wiki") {
+      side();
+      WIKI.ready();
+    } else if (S.at === "home") {
       V = VIEWS.graph($("#net"), all());
       const y = $(".tile.heat");
       y.scrollLeft = y.scrollWidth;
@@ -3231,6 +3243,7 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b || b.closest(".pop") || b.closest("dialog")) return;
   const d = b.dataset;
+  if (S.at === "wiki" && (d.folder || d.tag)) return WIKI.subject(d.folder ? "f" : "t", d.folder || d.tag);
   if (d.folder) {
     S.path = d.folder;
     S.sel = null;
