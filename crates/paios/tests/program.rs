@@ -1,5 +1,8 @@
 //! The real program, from end to end.
 
+#[path = "parts/window.rs"]
+mod window;
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -24,22 +27,26 @@ impl Home {
 
     /// Exit code, output and errors.
     fn run(&self, args: &[&str], input: &str) -> (i32, String, String) {
+        finish(self.command(args), input)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_paios"));
         c.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_remove("PAIOS_VAULT");
         // Never the real AIs of whoever runs the tests.
         let path = [Some(self.0.join("bin")), self.1.clone()];
         c.env("PATH", std::env::join_paths(path.iter().flatten()).unwrap());
-        for v in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+        // Nor their screen: a connection from another computer has none.
+        c.env("SSH_CONNECTION", "tests");
+        for v in
+            ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "BROWSER"]
+        {
             c.env_remove(v);
         }
         for v in ["HOME", "USERPROFILE", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"] {
             c.env(v, &self.0);
         }
-        let mut child = c.spawn().unwrap();
-        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
-        let o = child.wait_with_output().unwrap();
-        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim_end().to_string();
-        (o.status.code().unwrap_or(-1), text(o.stdout), text(o.stderr))
+        c
     }
 
     fn ok(&self, line: &str, input: &str) -> String {
@@ -76,6 +83,14 @@ impl Drop for Home {
         let _ = self.run(&["lock"], "");
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn finish(mut c: Command, input: &str) -> (i32, String, String) {
+    let mut child = c.spawn().unwrap();
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let o = child.wait_with_output().unwrap();
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim_end().to_string();
+    (o.status.code().unwrap_or(-1), text(o.stdout), text(o.stderr))
 }
 
 fn id(saved: &str) -> String {
@@ -298,7 +313,7 @@ fn private_notes_ask_for_the_password() {
 #[test]
 fn when_it_locks_is_a_choice() {
     let h = Home::new("config");
-    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\naging on");
+    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\naging on\nwindow 2m");
     assert!(h.run(&["config", "idle", "soon"], "").2.contains("bad time"));
     h.ok("config idle never", "");
     h.ok("config max never", "");
@@ -588,8 +603,12 @@ struct Page {
 
 impl Page {
     fn open(h: &Home) -> Page {
-        let address = h.ok("ui --print", "");
-        let (host, ticket) = address.lines().last().unwrap().trim_start_matches("http://").split_once("/#").unwrap();
+        Page::at(h.ok("ui --print", "").lines().last().unwrap())
+    }
+
+    fn at(address: &str) -> Page {
+        let (host, rest) = address.trim_start_matches("http://").split_once('/').unwrap();
+        let ticket = rest.split_once('#').unwrap().1;
         let mut p = Page { host: host.into(), key: String::new() };
         let enter = format!(r#"{{"op":"enter","ticket":"{ticket}"}}"#);
         assert_eq!(p.ask(r#"{"op":"enter","ticket":"0"}"#).0, 401);

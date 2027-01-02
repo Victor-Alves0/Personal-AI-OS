@@ -7,10 +7,13 @@
 use crate::hooks;
 use crate::session::Client;
 use crate::settings::Settings;
+use crate::{Place, window};
 use paios_core::json::{Json, object};
 use paios_core::time;
+use std::cell::Cell;
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::time::Instant;
 
 /// Each request carries its version and there is no handshake.
 const MODERN: &str = "2026-07-28";
@@ -20,7 +23,7 @@ const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const SERVER_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
-const LOCKED: &str = "The memory is locked. Ask the person to run `paios unlock` in their own terminal, then try again. \
+pub const LOCKED: &str = "The memory is locked. Ask the person to run `paios unlock` in their own terminal, then try again. \
 Never ask for the password.";
 
 /// Read by the AI in every conversation, hence short.
@@ -69,7 +72,8 @@ const TOOLS: &str = r#"[
 
 /// Answers until the AI closes the input.
 pub fn run(root: &Path, state: &Path, client: &str) -> std::io::Result<()> {
-    let bridge = Bridge { root, state, client, tools: Json::parse(TOOLS).expect("checked by a test") };
+    let bridge =
+        Bridge { root, state, client, tools: Json::parse(TOOLS).expect("checked by a test"), tired: Cell::default() };
     let mut out = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let line = line?;
@@ -89,6 +93,8 @@ struct Bridge<'a> {
     state: &'a Path,
     client: &'a str,
     tools: Json,
+    /// When it last gave up waiting for the person.
+    tired: Cell<Option<Instant>>,
 }
 
 type Failure = (i64, String, Option<Json>);
@@ -192,7 +198,13 @@ impl Bridge<'_> {
         if !self.root.join("vault.json").exists() {
             return Err("There is no vault yet. Ask the person to run `paios init` in their own terminal.".into());
         }
-        let mut c = Client::connect(self.root, self.state)?.ok_or(LOCKED)?;
+        let mut c = match Client::connect(self.root, self.state)? {
+            Some(c) => c,
+            None => {
+                let place = Place { root: self.root.into(), state: self.state.into() };
+                window::ask(&place, self.client, &self.tired)?
+            }
+        };
         c.ask("client", vec![("name".into(), self.client.into())])?;
         c.ask(operation, arguments)
     }
@@ -229,7 +241,14 @@ mod tests {
 
     fn ask(line: &str) -> Option<Json> {
         let nowhere = Path::new("/nowhere");
-        Bridge { root: nowhere, state: nowhere, client: "x", tools: Json::parse(TOOLS).unwrap() }.message(line)
+        Bridge {
+            root: nowhere,
+            state: nowhere,
+            client: "x",
+            tools: Json::parse(TOOLS).unwrap(),
+            tired: Cell::default(),
+        }
+        .message(line)
     }
 
     fn at<'a>(j: &'a Json, path: &str) -> &'a Json {

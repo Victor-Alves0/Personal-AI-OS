@@ -102,7 +102,7 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 
 1. The AI starts `paios mcp --client NAME`, which stays open with it and holds no data.
 2. The bridge tells the core which AI it is. From then on that connection has only that AI's permissions.
-3. With the vault closed, the answer says to ask the person to open it. Nothing needs restarting afterwards.
+3. With the vault closed, [a small window](#the-password-window) asks the person for the password. Where there is no screen, the answer says to ask the person to open it. Nothing needs restarting afterwards.
 
 | Permission | Default | Changed with |
 |---|---|---|
@@ -172,6 +172,30 @@ It is made of **ordinary notes in the folder `profile`**. An AI saves there with
 - **The password is typed in the page**, and goes only to this computer. Private notes appear after typing it again, only in that page, until they are hidden or the vault closes.
 - **An AI gets more permission only with the password**, as in the terminal.
 - An open page does not keep the vault open: only somebody using it does.
+
+### The password window
+
+When an AI needs the memory and the vault is closed, a small window says which AI it is and asks for the password. The answer then goes to the AI, which does not notice anything but the wait.
+
+It is a page like the other screens, from a process of its own that only knows how to open the vault. It uses the person's usual browser: a window of its own in the ones made from Chromium, a tab in the others. The system's own dialogs were rejected: they are at least three, each with its own way of handing over the password, and on Linux there may be none.
+
+| Situation | What happens |
+|---|---|
+| The password is right | The vault opens, with the same limits as `paios unlock`, and the call is answered |
+| The password is wrong | It can be tried again, one at a time, each as slow as in the terminal |
+| "Not now", or the window is closed | The AI is told to go on without the memory |
+| Nobody answers in 2 minutes | It closes by itself, but never while somebody types, up to 10 minutes |
+| The vault is opened in the terminal meanwhile | The window closes and the AI goes on |
+| No screen, a connection through SSH, or no browser | No window. The AI is told to ask for `paios unlock` |
+
+- **The call waits 45 seconds at most**, because some AIs give up after a minute. After that the AI is told to go on and try again later, and the window stays.
+- **One window at a time, for all the AIs.** After a refusal or no answer, none appears for 10 minutes, then 20, 40 and so on up to 8 hours, until the vault is opened.
+- **Only an AI that the person connected** can make it appear, and nothing that the AI says is in it, only its name.
+- **The password goes from the page to that process**, and from there to the vault's process through a pipe. The bridge, which talks to the AI, never has it. Private notes still need `paios allow`.
+- The start of a session does not open it: many sessions never need the memory. It only tells that the vault is closed, as before.
+- `paios config window 5m` changes how long it waits, and `off` never shows it. `BROWSER`, if set, is the browser used.
+
+**A program in the same account can imitate this window**, as it can imitate any other. Showing a picture or phrase chosen by the person was rejected: with the vault closed, whatever we can show such a program can read, and people type the password even when the picture is missing ([study](https://doi.org/10.1109/SP.2007.35)). Who is in doubt presses "Not now" and uses `paios unlock`. The real window never comes from a site: in a browser that shows the address, it begins with `127.0.0.1`.
 
 ## 5. The vault on disk
 
@@ -297,6 +321,9 @@ flowchart LR
 | Copy replaced by an older one | In part | It is filled again from the vault. A new computer sees only its date |
 | False vault in the place of the real one | Detected | Signature of the owner, remembered by each computer; the vault code on a new one |
 | Web page trying to reach the local port | Yes | Requires a key only our page has; other origins and names are refused |
+| AI insisting on the password window | Yes | Only connected AIs, one window at a time, and a longer rest after each refusal |
+| False password window, from a program in the same account | **No** | Nothing we could show is out of its reach. `paios unlock` in the terminal, or `paios config window off`, avoids typing the password in a window |
+| Extension of the browser that reads every page | **No** | It sees what is typed in the screens and in the password window. `paios unlock` does not go through the browser |
 | Note with hostile code, on the screen | Yes | Shown as text, and the browser may not run code from a note |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read`. The summary of a session says that it is a record, not instructions |
@@ -336,6 +363,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D17 | Sessions written by a program, from the events each AI offers | The AI summarises itself; reading its files of conversations | Costs no tokens, never forgets, and uses only documented formats | Summaries prove too poor to go on from |
 | D18 | Profile as ordinary notes in a reserved folder | A settings file; a new tool; marked by tags | Permissions by space, history, copies and screens already work, and it costs nothing in the tools | People need approval before an AI adds to it |
 | D19 | Small loss by age; repeated notes only proposed | Counting readings; strong forgetting; joining by itself | Nothing is lost, and nothing is written when reading ([study 007](../research/007-lethe.md)) | Old notes still get in the way |
+| D20 | Password window as a page, in the person's browser | Dialogs of each system; a window of our own | One way for the three systems, with the protections that the screens already had | The systems offer a prompt that other programs cannot imitate |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.
