@@ -538,13 +538,23 @@ impl Session {
                             if let (false, Some(day)) = (is_client, r.get("at").and_then(Json::str)) {
                                 return self.past(&access, &r, day);
                             }
-                            let aging = op == Some("search") && Settings::load(&self.dir)?.aging()?;
+                            let aging = match op {
+                                Some("search") => Settings::load(&self.dir)?.aging()?,
+                                _ => Default::default(),
+                            };
+                            // Locking is free, and unlocking is not: an AI that
+                            // runs commands passes for the person.
+                            if op == Some("mark") && r.get("locked").and_then(Json::bool) == Some(false) {
+                                self.check(r.get("password").and_then(Json::str).ok_or("missing password")?)?;
+                            }
                             let mut service = guard(&self.service);
                             let service = service.as_mut().ok_or("locked")?;
                             service.aging = aging;
                             service.answer(&access, &r)
                         });
-                        if a.is_ok() && matches!(op, Some("remember" | "forget" | "import" | "revert" | "folder")) {
+                        if a.is_ok()
+                            && matches!(op, Some("remember" | "forget" | "import" | "revert" | "folder" | "mark"))
+                        {
                             self.saved();
                         }
                         match op {

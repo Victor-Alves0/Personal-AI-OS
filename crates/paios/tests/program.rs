@@ -324,7 +324,10 @@ fn private_notes_ask_for_the_password() {
 #[test]
 fn when_it_locks_is_a_choice() {
     let h = Home::new("config");
-    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\naging on\nwindow 2m");
+    assert_eq!(
+        h.ok("config", ""),
+        "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\naging less\nold 30d\nwindow 2m"
+    );
     assert!(h.run(&["config", "idle", "soon"], "").2.contains("bad time"));
     h.ok("config idle never", "");
     h.ok("config max never", "");
@@ -1071,7 +1074,35 @@ fn old_and_repeated_notes() {
     assert!(h.run(&["config", "aging", "maybe"], "").2.contains("bad aging"));
     h.ok("config aging off", "");
     assert!(first("search Ana lives in").contains("Rome"));
-    h.ok("config aging on", "");
+    // Left out, unless it is pinned or a date is given.
+    h.ok("config aging hide", "");
+    assert!(h.run(&["config", "old", "1h"], "").2.contains("1d or more"));
+    h.ok("config old 365d", "");
+    assert!(!h.ok("search Ana lives in", "").contains("Rome"));
+    assert!(h.ok("search Rome", "").contains("Old notes were left out"));
+    assert!(h.ok("search Rome --since 2017-01-01", "").contains("Rome"));
+    let rome = id(h.ok("query --before 2018-01-01", "").split(' ').next().unwrap());
+    assert_eq!(h.ok(&format!("pin {rome}"), ""), "pinned");
+    assert!(h.ok("search Rome", "").contains("Rome"));
+
+    // Locked for everybody, until the password.
+    h.ok("connect robot", "");
+    assert_eq!(h.ok(&format!("protect {rome}"), ""), "locked");
+    let edit = format!(r#"{{"text":"Ana lives in Oslo","replaces":"{rome}"}}"#);
+    let gone = format!(r#"{{"id":"{rome}"}}"#);
+    for said in h.mcp("robot", &[("remember", &edit), ("forget", &gone)]) {
+        assert!(said.contains("the person locked this note"), "{said}");
+    }
+    assert!(h.run(&["forget", &rome, "--everywhere"], "").2.contains("locked"));
+    assert_eq!(h.run(&["protect", &rome, "--off"], "wrong one\n").2, "wrong password");
+    h.ok("lock", "");
+    h.unlock();
+    assert!(h.run(&["forget", &rome], "").2.contains("locked"));
+    h.ok(&format!("protect {rome} --off"), "correct horse\n");
+    assert!(h.mcp("robot", &[("remember", &edit)])[0].contains("saved"));
+    h.ok(&format!("pin {rome} --off"), "");
+    h.ok("config old 30d", "");
+    h.ok("config aging less", "");
 
     // Nothing is joined by itself, and what is private is not even hinted at.
     assert_eq!(h.ok("similar", ""), "nothing found");

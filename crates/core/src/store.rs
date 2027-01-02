@@ -1,6 +1,6 @@
 //! The current state, rebuilt from the events, and the rules to change it.
 
-use crate::event::{Body, Event, Folder, Id, Note, VersionId};
+use crate::event::{Body, Event, Folder, Id, Mark, Note, VersionId};
 use crate::index::Index;
 use crate::secret::{Past, Secrets};
 use crate::skill::Skills;
@@ -67,8 +67,19 @@ pub struct Filter {
     pub since: Option<u64>,
     /// Exclusive.
     pub before: Option<u64>,
-    /// Between similar results of a search, prefer the recent ones.
-    pub aging: bool,
+    pub aging: Aging,
+}
+
+/// What a search does with old notes. The time is in seconds.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub enum Aging {
+    #[default]
+    Nothing,
+    /// Between similar results, prefer the recent ones. After this long, half
+    /// of the loss is there.
+    Less(u64),
+    /// Those older than this are left out.
+    Hide(u64),
 }
 
 impl Filter {
@@ -124,6 +135,7 @@ pub struct Store {
     /// Apart from the notes, and never found among them.
     pub skills: Skills,
     pub secrets: Secrets,
+    marks: HashMap<Id, (u64, VersionId, Mark)>,
 }
 
 fn is_name(s: &str) -> bool {
@@ -143,16 +155,13 @@ fn indexed(d: &Doc) -> Vec<&str> {
 /// The most that age takes from a result. One that is 12% better always wins,
 /// however old.
 const MAX_LOSS: f32 = 0.1;
-/// Days to lose half of that.
-const HALF_LOSS: f32 = 30.0;
-
 /// How the person is and works, a space whose notes do not age.
 pub const LASTING: &str = "profile";
 
-/// What is left of the score of a note written this many seconds ago.
-pub fn freshness(age: u64) -> f32 {
-    let days = age as f32 / 86400.0;
-    1.0 - MAX_LOSS * days / (days + HALF_LOSS)
+/// What is left of the score of a note written `age` seconds ago, if half of
+/// the loss comes after `half`.
+pub fn freshness(age: u64, half: u64) -> f32 {
+    1.0 - MAX_LOSS * age as f32 / (age as f32 + half.max(1) as f32)
 }
 
 /// Below this coverage a result is noise and is not returned.
@@ -217,6 +226,13 @@ impl Store {
             Body::Secret(s) => {
                 if !self.forgotten.contains(&s.id) {
                     self.secrets.place(version, event.clock, s);
+                }
+                Vec::new()
+            }
+            Body::Mark(m) => {
+                let new = (event.clock, version);
+                if self.marks.get(&m.id).is_none_or(|(c, v, _)| (*c, *v) < new) {
+                    self.marks.insert(m.id, (new.0, new.1, m));
                 }
                 Vec::new()
             }
@@ -293,6 +309,7 @@ impl Store {
         let (id, replaces) = match draft.replaces {
             Some(prefix) => {
                 let id = self.resolve(access, &prefix)?;
+                self.unlocked(&id)?;
                 (id, self.heads[&id].iter().map(|d| self.docs[*d as usize].version).collect())
             }
             None => {
@@ -336,6 +353,40 @@ impl Store {
         self.versions.get(id).copied().unwrap_or(0)
     }
 
+    pub fn is_pinned(&self, id: &Id) -> bool {
+        self.marks.get(id).is_some_and(|m| m.2.pinned)
+    }
+    pub fn is_locked(&self, id: &Id) -> bool {
+        self.marks.get(id).is_some_and(|m| m.2.locked)
+    }
+
+    fn unlocked(&self, id: &Id) -> Result<()> {
+        if self.is_locked(id) {
+            return Err(Error::Denied("the person locked this note, and only they can unlock it"));
+        }
+        Ok(())
+    }
+
+    /// Changes what is given of how a note is treated.
+    pub fn plan_mark(
+        &self,
+        access: &Access,
+        prefix: &str,
+        pinned: Option<bool>,
+        locked: Option<bool>,
+        now: u64,
+    ) -> Result<Event> {
+        let id = self.resolve(access, prefix)?;
+        let pinned = pinned.unwrap_or_else(|| self.is_pinned(&id));
+        let locked = locked.unwrap_or_else(|| self.is_locked(&id));
+        Ok(self.event(access, now, Body::Mark(Mark { id, pinned, locked })))
+    }
+
+    /// Whether this record still decides something.
+    pub fn is_current_mark(&self, clock: u64, m: &Mark) -> bool {
+        self.marks.get(&m.id).is_some_and(|(c, _, now)| *c == clock && now == m) && !self.is_forgotten(&m.id)
+    }
+
     fn twin(&self, note: &Note) -> Option<Id> {
         let list = self.same.get(&self.hasher.hash_one(&note.text))?;
         list.iter().map(|d| &self.docs[*d as usize]).find(|d| d.note == *note).map(|d| d.id)
@@ -358,6 +409,7 @@ impl Store {
             }
             other => other?,
         };
+        self.unlocked(&id)?;
         Ok(self.event(access, now, Body::Forget { id, everywhere }))
     }
 
@@ -405,8 +457,17 @@ impl Store {
         let hits = self.index.search(&question, limit, |d| {
             let d = &docs[d as usize];
             let found = d.live && access.sees(&d.note) && filter.accepts(d) && d.note.until.is_none_or(|u| u > now);
-            let ages = filter.aging && !inside(&d.note.space, LASTING);
-            found.then(|| if ages { freshness(now.saturating_sub(d.at)) } else { 1.0 })
+            let age = now.saturating_sub(d.at);
+            let lasts = filter.aging == Aging::Nothing
+                || inside(&d.note.space, LASTING)
+                || self.marks.get(&d.id).is_some_and(|m| m.2.pinned);
+            match filter.aging {
+                _ if !found => None,
+                _ if lasts => Some(1.0),
+                Aging::Hide(time) => (age <= time).then_some(1.0),
+                Aging::Less(time) => Some(freshness(age, time)),
+                Aging::Nothing => Some(1.0),
+            }
         });
         let strong = hits.first().is_some_and(|h| h.coverage >= WEAK);
         let noise = NOISE * (self.heads.len() as f32 / FEW).min(1.0).powi(2);
@@ -701,14 +762,16 @@ mod tests {
             add(i, 0, "", &format!("Bruno bought {i} things in the city"));
         }
         let me = Access::owner();
-        let mut first = |q: &str, aging| {
+        let mut first = |q: &str, aging: bool| {
+            let aging = if aging { Aging::Less(30 * day) } else { Aging::Nothing };
             let f = Filter { aging, ..Filter::default() };
             s.search(&me, q, &f, 5, 80, now).1[0].doc.id.0[0]
         };
         assert_eq!((first("where Ana lives in", false), first("where Ana lives in", true)), (2, 3));
         assert_eq!(first("is Ana allergic to something", true), 1);
         assert_eq!(first("short sentences", true), 4);
-        assert!(freshness(0) == 1.0 && freshness(30 * day) == 0.95 && freshness(u64::MAX) >= 0.9);
+        let left = |days: u64| freshness(days * day, 30 * day);
+        assert!(left(0) == 1.0 && left(30) == 0.95 && freshness(u64::MAX, 1) >= 0.9);
     }
 
     #[test]

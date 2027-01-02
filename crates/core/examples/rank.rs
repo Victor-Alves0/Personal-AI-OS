@@ -38,7 +38,7 @@ fn main() {
     for (q, text) in &queries {
         let question = index.question(text);
         let weight = |doc: u32| match (dates.get(q), dated[doc as usize]) {
-            (Some(now), Some(at)) => now.checked_sub(at).map(freshness),
+            (Some(now), Some(at)) => now.checked_sub(at).map(|age| freshness(age, 30 * 86400)),
             _ => Some(1.0),
         };
         for h in index.search(&question, 100, weight) {

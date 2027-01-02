@@ -156,6 +156,12 @@ paios search salary --private      # asks for the password
 paios allow claude --for 10m       # asks for the password, then Claude can see them
 ```
 
+### Old notes
+
+- **What happens to them**: `paios config aging less` makes old notes weigh a little less in the search (the default), `hide` leaves them out, and `off` treats all alike. `paios config old 90d` says when a note is old. No note is ever erased for being old.
+- **Pin** a note, and it never gets old: `paios pin ID`.
+- **Lock** a note, and nobody edits or forgets it, not even an AI: `paios protect ID`. Unlocking asks for the password.
+
 ### When it locks
 
 ```sh
