@@ -26,10 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Everything the page needs. Nothing comes from the internet.
-const FILES: [(&str, &str, &[u8]); 12] = [
+const FILES: [(&str, &str, &[u8]); 13] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../ui/app.css")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
+    ("/files.js", "text/javascript; charset=utf-8", include_bytes!("../ui/files.js")),
     ("/secrets.js", "text/javascript; charset=utf-8", include_bytes!("../ui/secrets.js")),
     ("/skills.js", "text/javascript; charset=utf-8", include_bytes!("../ui/skills.js")),
     ("/wiki.js", "text/javascript; charset=utf-8", include_bytes!("../ui/wiki.js")),

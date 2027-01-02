@@ -3,12 +3,13 @@
 // is asked, and no rule depends on a language.
 const PARTS = 8, // sections of an article, before "Other notes"
   SHOWN = 12, // notes in each section
+  WALL = 24, // pictures of a gallery, and files of a list, at each time
   LONG = 700, // characters of a note, before "Read more"
   // Scripts that do not put spaces between words.
   DENSE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
 
 export function wiki(ui) {
-  const { $, $$, S, F, esc, t, ic, all, full, color, icon, who, dd, fold, loc, editor, draw, pick, GENERAL } = ui;
+  const { FILES, $, $$, S, F, esc, t, ic, all, full, color, icon, who, dd, fold, loc, editor, draw, pick, GENERAL } = ui;
   let here = { k: "main" },
     past = [],
     light = false,
@@ -28,6 +29,26 @@ export function wiki(ui) {
     quiet = (a) => a.path === "sessions" || a.path === "profile",
     link = (a, text = a.title) => `<a href="#" data-wk="open" data-v="${esc(a.id)}">${esc(text)}</a>`,
     act = (op, text, v = "") => `<a href="#" data-wk="${op}" data-v="${esc(v)}">${text}</a>`;
+
+  /* Pictures and documents */
+  const at = (n, f) => `${esc(n.id)}/${f.n}`,
+    pics = (n) => n.files.filter((f) => FILES.picture(f) && f.here),
+    others = (n) => n.files.filter((f) => !FILES.picture(f) || !f.here),
+    // What the note says of it. If it says nothing, the name without its end.
+    legend = (n, f, max = 110) => (n.bare ? FILES.shown(f.name).replace(/(?<=.)\.[^.\s]{1,5}$/, "") : short(first(n), max)),
+    shot = (n, f, k = "") =>
+      `<a href="#" class="shot ${k}" data-file="${at(n, f)}" aria-label="${esc(`${t("Picture")}: ${FILES.shown(f.name)}`)}">${FILES.face(n, f, "m", "whole")}</a>`,
+    figure = (n, f, k = "thumb", more = "") => `<figure class="${k}">${shot(n, f)}<figcaption dir="auto">${more}${esc(legend(n, f))}</figcaption></figure>`,
+    doc = (n, f) =>
+      `<span class="file">${FILES.face(n, f)}<a href="#" data-file="${at(n, f)}" dir="auto">${esc(FILES.shown(f.name))}</a> <span class="sub">(${FILES.about(f)}${f.here ? "" : `, ${t("Not on this computer")}`})</span></span>`,
+    wall = (l) => l.map(([n, f]) => `<li>${figure(n, f, "", outside(n) ? `<span class="sub">[${t("outside content")}]</span> ` : "")}</li>`).join(""),
+    papers = (l) => l.map(([n, f]) => `<li>${doc(n, f)}${n.bare ? "" : ` <span class="sub" dir="auto">${esc(short(first(n), 90))}</span>`}</li>`).join("");
+  let rest = {};
+  // Some at first, and the others when asked.
+  const some = (k, l, draw) => {
+    rest[k] = [l.slice(WALL), draw];
+    return draw(l.slice(0, WALL)) + (l.length > WALL ? `<li class="all">${act("rest", `${t("Show more")}: ${num(l.length - WALL)}`, k)}</li>` : "");
+  };
 
   /* Articles */
   function build() {
@@ -115,6 +136,11 @@ export function wiki(ui) {
       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
   }
   function body(n, a, seen, end) {
+    if (n.bare)
+      return `<p>${n.files
+        .slice(0, 5)
+        .map((f) => (pics(n).includes(f) ? `<a href="#" data-file="${at(n, f)}" dir="auto">${esc(FILES.shown(f.name))}</a>` : doc(n, f)))
+        .join(", ")}${n.files.length > 5 ? ` ${act("note", `+${FILES.count(n.files.length - 5)}`, n.id)}` : ""}${end}</p>`;
     const cut = [...n.x].length > LONG,
       blocks = [];
     for (const l of (cut ? short(n.x, LONG) : n.x).split("\n")) {
@@ -143,6 +169,18 @@ export function wiki(ui) {
   const late = (n) => n.until && n.until * 1000 < Date.now(),
     outside = (n) => n.out || n.o === "web" || n.o === "imported";
 
+  /* The picture of an article: one named as it, or the first of the notes that
+     say what it is. */
+  function portrait(a, notes) {
+    const names = [key(a.name), ...[...a.tags].map(key)];
+    let one = null;
+    for (const n of notes)
+      for (const f of pics(n)) {
+        if (names.some((w) => key(f.name).includes(w))) return [n, f];
+        one ||= [n, f];
+      }
+    return one;
+  }
   /* One article */
   function article(a) {
     const refs = [],
@@ -159,13 +197,23 @@ export function wiki(ui) {
         (late(n) ? flag("out of date") : "")
       );
     };
-    const tell = (list) =>
-      list
+    const used = new Set();
+    // Beside the text, one picture for each four notes. The others have their gallery.
+    const tell = (list) => {
+      let room = 1 + (list.length >> 2);
+      return list
         .map((n) => {
           left.delete(n);
-          return body(n, a, seen, cite(n));
+          const f = room && n !== face?.[0] && !outside(n) && !late(n) && pics(n).find((f) => !used.has(f));
+          if (f) {
+            used.add(f);
+            room--;
+          }
+          const text = body(n, a, seen, cite(n));
+          return (f ? figure(n, f) : "") + text;
         })
         .join("");
+    };
     const more = (list, v) => (list.length > SHOWN ? `<p>${act("list", `${t("All")}: ${count(list.length)}`, v)}</p>` : "");
 
     // First what the person pinned, or what led to the most notes.
@@ -176,7 +224,9 @@ export function wiki(ui) {
       names = [key(a.name), ...[...a.tags].map(key)],
       about = (n) => (!a.path || (full(n) || GENERAL) === a.path) + 2 * names.some((w) => key(n.x).includes(w)),
       intro = [...usable].sort((x, y) => about(y) - about(x) || x.at - y.at),
-      lead = tell((pinned.length ? pinned : notes.length > 3 ? intro : []).slice(0, pinned.length ? 3 : 1));
+      face = portrait(a, pinned.length ? [...pinned, ...intro] : intro);
+    if (face) used.add(face[1]);
+    const lead = tell((pinned.length ? pinned : notes.length > 3 ? intro : []).slice(0, pinned.length ? 3 : 1));
 
     const parts = [];
     for (const k of a.kids.sort((x, y) => y.notes.size - x.notes.size)) {
@@ -206,6 +256,12 @@ export function wiki(ui) {
         text = tell(mine.slice(0, SHOWN)) + more(mine, a.id);
       parts.push([parts.length ? t("Other notes") : t("Notes"), text]);
     }
+
+    const shots = notes.flatMap((n) => pics(n).map((f) => [n, f])).filter(([, f]) => !used.has(f)),
+      docs = notes.flatMap((n) => others(n).map((f) => [n, f]));
+    rest = {};
+    if (shots.length) parts.push([t("Gallery"), `<ul class="wall">${some("wall", shots, wall)}</ul>`]);
+    if (docs.length) parts.push([t("Files"), `<ul class="papers">${some("papers", docs, papers)}</ul>`]);
 
     // Subjects that share notes, or whose notes led to these.
     const near = new Map(),
@@ -241,7 +297,7 @@ export function wiki(ui) {
       row = (l, v) => (v ? `<tr><th>${t(l)}</th><td>${v}</td></tr>` : ""),
       last = notes.reduce((m, n) => (n.at > m.at ? n : m)),
       clash = notes.filter((n) => n.c).length,
-      box = `<table class="info"><caption>${esc(a.title)}</caption><tr><td colspan="2" class="art" style="--c:${a.path ? color(a.path) : "#8a8f98"}">${ic(a.path ? icon(a.path) : "tag")}</td></tr>${row("Type", t(a.path ? "Folder" : "Tag"))}${row("Inside", a.up && link(a.up))}${row("Notes", num(notes.length))}${row(
+      box = `<table class="info"><caption>${esc(a.title)}</caption>${face ? `<tr><td colspan="2" class="pic">${shot(...face)}<div class="cap" dir="auto">${esc(legend(...face))}</div></td></tr>` : `<tr><td colspan="2" class="art" style="--c:${a.path ? color(a.path) : "#8a8f98"}">${ic(a.path ? icon(a.path) : "tag")}</td></tr>`}${row("Type", t(a.path ? "Folder" : "Tag"))}${row("Inside", a.up && link(a.up))}${row("Notes", num(notes.length))}${row("Files", (shots.length || docs.length || used.size) && num(notes.reduce((s, n) => s + n.files.length, 0)))}${row(
         "Authors",
         [...by]
           .sort((x, y) => y[1] - x[1])
@@ -284,12 +340,24 @@ export function wiki(ui) {
       roots = good.filter((a) => a.path && !a.up).sort((a, b) => b.notes.size - a.notes.size),
       tile = (k, h, x) => (x ? `<section class="tilew ${k}"><h2>${t(h)}</h2>${x}</section>` : "");
     const taste = (a) => {
-      const own = [...a.notes].filter((n) => !outside(n) && !late(n)).sort((x, y) => y.pin - x.pin || y.at - x.at).slice(0, 3),
+      const own = [...a.notes].filter((n) => !n.bare && !outside(n) && !late(n)).sort((x, y) => y.pin - x.pin || y.at - x.at).slice(0, 3),
         seen = new Set();
-      return `<h3>${link(a)}</h3>${own.map((n) => `<p dir="auto">${words(short(first(n), 260), a, seen)}</p>`).join("")}<p>${link(a, t("Read the article"))}</p>`;
+      const face = portrait(a, [...a.notes].filter((n) => !outside(n) && !late(n)));
+      return `${face ? shot(...face, "left") : ""}<h3>${link(a)}</h3>${own.map((n) => `<p dir="auto">${words(short(first(n), 260), a, seen)}</p>`).join("")}<p>${link(a, t("Read the article"))}</p>`;
     };
+    // Of the best ones: what the person kept with words of their own.
+    const shown = W.notes.filter((n) => !quiet(home(n)) && !outside(n) && !late(n) && pics(n).length),
+      told = shown.filter((n) => !n.bare),
+      from = told.length ? told : shown,
+      frame = from.length && from[(day * 7919) % from.length],
+      still = frame && pics(frame)[day % pics(frame).length];
     return {
       html: `<div class="hello"><h1>${t("Welcome to your Wiki")}</h1><p>${t("Made of your own notes.")} ${act("index", many(W.list.length))} · ${count(W.notes.length)}</p></div><div class="mosaic"><div>${tile("green", "Featured article", star && taste(star))}${tile("green", "Did you know…", know.length && `<ul>${know.map((n) => `<li dir="auto">${words(short(first(n), 200), null, new Set())} ${act("note", t("Open note"), n.id)}</li>`).join("")}</ul>`)}</div><div>${tile("blue", "Recent changes", news.length && `<ul>${news.map((n) => change(n, link(home(n)))).join("")}</ul>`)}${tile("blue", "On this day", then.length && `<ul>${then.map((n) => change(n)).join("")}</ul>`)}</div></div>${tile(
+        "violet",
+        "Featured picture",
+        frame &&
+          `<div class="frame">${shot(frame, still)}<div><p dir="auto">${frame.bare ? esc(legend(frame, still)) : words(short(frame.x, 420), null, new Set())}</p><p class="sub">${dd(frame.d)} · ${link(home(frame))} · ${act("note", t("Open note"), frame.id)}</p></div></div>`,
+      )}${tile(
         "plain",
         "Portals",
         roots.length &&
@@ -316,9 +384,11 @@ export function wiki(ui) {
   function results(q) {
     const parts = fold(q).split(/\s+/).filter(Boolean),
       arts = match(q).slice(0, 12),
-      notes = W.notes.filter((n) => parts.every((w) => n.k.includes(w))).sort((a, b) => b.at - a.at);
+      notes = W.notes.filter((n) => parts.every((w) => n.k.includes(w))).sort((a, b) => b.at - a.at),
+      kept = notes.flatMap((n) => n.files.filter((f) => parts.every((w) => fold(f.name).includes(w))).map((f) => [n, f]));
+    rest = {};
     return {
-      html: `<h1>${t("Search results")}</h1><p class="from" dir="auto">${esc(q)}</p>${arts.length ? `<h2>${t("Articles")}</h2><ul>${arts.map((a) => `<li>${link(a)} <span class="sub">(${count(a.notes.size)})</span></li>`).join("")}</ul>` : ""}${notes.length ? `<h2>${t("Notes")}</h2><ul class="hits">${notes.slice(0, 50).map((n) => change(n, link(home(n)))).join("")}</ul>` : ""}${arts.length || notes.length ? "" : `<p>${t("Nothing found")}</p>`}`,
+      html: `<h1>${t("Search results")}</h1><p class="from" dir="auto">${esc(q)}</p>${arts.length ? `<h2>${t("Articles")}</h2><ul>${arts.map((a) => `<li>${link(a)} <span class="sub">(${count(a.notes.size)})</span></li>`).join("")}</ul>` : ""}${kept.length ? `<h2>${t("Files")}</h2><ul class="papers">${some("papers", kept, papers)}</ul>` : ""}${notes.length ? `<h2>${t("Notes")}</h2><ul class="hits">${notes.slice(0, 50).map((n) => change(n, link(home(n)))).join("")}</ul>` : ""}${arts.length || notes.length ? "" : `<p>${t("Nothing found")}</p>`}`,
     };
   }
   const log = (a) => ({
@@ -346,12 +416,25 @@ export function wiki(ui) {
             : main();
     return `<main><div id="stage"><div class="wk ${light ? "light" : ""}" tabindex="-1"><div class="wtop">${past.length ? `<button class="ib" data-wk="prev" title="${t("Back")}" aria-label="${t("Back")}">${ic("left")}</button>` : ""}<button class="logo" data-wk="main">${ic("book")}<span>${t("Wiki")}</span></button><form class="wfind">${ic("find")}<input id="wq" type="search" autocomplete="off" placeholder="${t("Search")}" aria-label="${t("Search")}" value="${here.k === "find" ? esc(here.v) : ""}"><div id="wsug"></div></form><span class="grow"></span><button class="ib" data-wk="random" title="${t("Random article")}" aria-label="${t("Random article")}">${ic("mix")}</button><button class="ib" data-wk="light" title="${t(light ? "Dark" : "Light")}" aria-label="${t(light ? "Dark" : "Light")}">${ic(light ? "moon" : "bulb")}</button></div><div class="wbody ${x.toc ? "" : "one"}">${x.toc ? `<div role="navigation" class="toc" aria-label="${t("Contents")}"><b>${t("Contents")}</b>${x.toc.map(([h, i]) => `<a href="#" data-wk="go" data-v="${i}" ${i ? "" : 'class="on"'} dir="auto">${esc(h)}</a>`).join("")}</div>` : ""}<article>${x.html}</article></div></div></div></main>`;
   }
+  /* A picture goes to the other side when the box of the article would push it
+     away from its text. */
+  let beside = null;
+  const aside = () => {
+    const l = $$(".wk .thumb");
+    for (const x of l) x.classList.remove("flip");
+    for (const x of l) {
+      const text = x.nextElementSibling;
+      if (text && x.offsetTop > text.offsetTop + 60) x.classList.add("flip");
+    }
+  };
   /* After the page is on the screen. */
   function ready() {
     const el = $(".wk");
     if (!el) return;
     if (jump) el.scrollTop = 0;
     jump = false;
+    beside?.disconnect();
+    if ($(".thumb", el)) (beside = new ResizeObserver(aside)).observe($("article", el));
     const toc = $$(".toc a", el),
       parts = $$("article section[id]", el);
     if (toc.length)
@@ -384,6 +467,15 @@ export function wiki(ui) {
     random() {
       const l = W.list.filter((a) => !quiet(a) && a.id !== here.v);
       if (l.length) OPS.open(l[Math.floor(Math.random() * l.length)].id);
+    },
+    rest(k, b) {
+      const [l, draw] = rest[k],
+        li = b.closest("li"),
+        to = li.parentElement,
+        n = to.children.length - 1;
+      li.remove();
+      to.insertAdjacentHTML("beforeend", some(k, l, draw));
+      $("a", to.children[n])?.focus();
     },
     light() {
       light = !light;
@@ -421,7 +513,7 @@ export function wiki(ui) {
       return;
     }
     e.preventDefault();
-    OPS[b.dataset.wk](b.dataset.v);
+    OPS[b.dataset.wk](b.dataset.v, b);
   });
   document.addEventListener("input", (e) => {
     if (e.target.id !== "wq") return;
@@ -455,6 +547,8 @@ export function wiki(ui) {
       here = { k: "main" };
       past = [];
       W = null;
+      beside?.disconnect();
+      rest = {};
     },
   };
 }

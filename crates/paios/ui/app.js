@@ -1,5 +1,6 @@
 // The screens. They show what the program hands out and ask it for changes;
 // every rule about who may see or do something is there, not here.
+import { files } from "./files.js";
 import { secrets } from "./secrets.js";
 import { skills } from "./skills.js";
 import { wiki } from "./wiki.js";
@@ -62,6 +63,18 @@ const P = {
   moon: "M19 14A8 8 0 0 1 10 4a8 8 0 1 0 9 10z",
   filter: "M4 6h16M7 12h10M10 18h4",
   mix: "M3 7h4l10 10h4M3 17h4l3-3M14 10l3-3h4M19 5l2 2-2 2M19 15l2 2-2 2",
+  clip: "M19 11.500l-7.500 7.500a4.500 4.500 0 0 1-6.400-6.400L13 4.800a3 3 0 0 1 4.300 4.300l-7.800 7.700a1.500 1.500 0 0 1-2.100-2.100L14.500 7.500",
+  save: "M12 4v11M7 10.500l5 5 5-5M5 20h14",
+  file: "M6 3.500h8l4 4v13H6zM14 3.500v4h4",
+  pic: "M4 5h16v14H4zM4 16l4.500-4.500 4 4 2.500-2.500 5 5M15 9.200a.8.8 0 1 0 0-.01",
+  film: "M4 6h11v12H4zM15 10.500l5-3v9l-5-3",
+  sound: "M5 10v4M8.500 7v10M12 4v16M15.500 8v8M19 10.500v3",
+  pdf: "M6 3.500h8l4 4v13H6zM14 3.500v4h4M9 17.500v-5h1.500a1.500 1.500 0 0 1 0 3H9M14 12.500v5",
+  doc: "M6 3.500h8l4 4v13H6zM14 3.500v4h4M9 11.500h6M9 14.500h6M9 17.500h4",
+  sheet: "M4 5h16v14H4zM4 10h16M4 14.500h16M10 5v14",
+  slides: "M4 5h16v11H4zM12 16v4M8.500 20h7M9 12.500v-2M12 12.500v-4M15 12.500v-3",
+  mail: "M4 6h16v12H4zM4 7l8 6 8-6",
+  pack: "M5 4h14v16H5zM12 4v2M12 8v2M12 12v1.500M10.500 15.500h3v2h-3z",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
 };
@@ -194,6 +207,7 @@ let N = [],
   A = [],
   K = [];
 const forgetAll = () => {
+  FILES.forget();
   SKILLS.forget();
   SECRETS.forget();
   WIKI.forget();
@@ -228,6 +242,11 @@ const paths = () =>
   [...new Set([...Object.keys(SP), ...N.filter((n) => n.sub).map(full), ...LOOK.keys()])].sort(
     (a, b) => (a === GENERAL) - (b === GENERAL) || a.localeCompare(b),
   );
+const named = (files) =>
+  files
+    .slice(0, 3)
+    .map((f) => FILES.shown(f.name))
+    .join(", ") + (files.length > 3 ? ` +${files.length - 3}` : "");
 const color = (p) => LOOK.get(p)?.color || SP[split(p)[0]]?.[2] || "#888";
 async function load() {
   const at = S.day ? { at: new Date(S.day * 864e5).toISOString().slice(0, 10) } : {},
@@ -250,10 +269,15 @@ async function load() {
       }
       const [s, sub] = split(j.space || ""),
         data = Object.entries(j.data || {}),
+        files = j.files || [],
+        said = j.text || data.map(([k, v]) => k + "=" + v).join(" "),
         n = {
           id: j.id,
           text: j.text || "",
-          x: j.text || data.map(([k, v]) => k + "=" + v).join(" "),
+          // A note with only files is known by their names.
+          x: said || named(files),
+          bare: !said,
+          files,
           s,
           sub,
           g: j.tags || [],
@@ -273,7 +297,7 @@ async function load() {
           c: 0,
         },
         old = byId.get(n.id);
-      n.k = fold(n.x + " " + n.g.join(" ") + " " + (j.space || ""));
+      n.k = fold(said + " " + files.map((f) => f.name + " ").join("") + n.g.join(" ") + " " + (j.space || ""));
       if (old) {
         const [a, b] = old.at > n.at ? [old, n] : [n, old];
         a.c = b.c + 1;
@@ -284,6 +308,7 @@ async function load() {
     from = +next;
   }
   N = [...byId.values()];
+  FILES.tidy();
   LOOK = look;
   D0 = dayOf(Date.now() / 1000);
   const tops = new Set([...N.map((n) => n.s), ...[...look.keys()].map((p) => split(p)[0])]);
@@ -368,7 +393,7 @@ async function look() {
   S.changes = j.changes;
   return news;
 }
-const busy = () => P0 || $("#dlg").open || document.activeElement?.type === "search";
+const busy = () => P0 || $("dialog[open]") || document.activeElement?.type === "search";
 async function turn() {
   clearTimeout(asking);
   try {
@@ -855,7 +880,7 @@ const clip = (x) =>
     () => say("Copied"),
     () => say("Could not copy"),
   );
-/* Nothing typed is lost when it cannot be saved: the editor opens again. */
+/* Nothing typed is lost when it cannot be saved: the editor stays open. */
 function editor(n, draft, was) {
   const e = was || {
       f: n ? full(n) : S.at === "memories" && S.path !== GENERAL ? S.path : "",
@@ -863,10 +888,24 @@ function editor(n, draft, was) {
       p: n?.p || false,
     },
     d = dlg(
-      `<form method="dialog"><textarea id="ed" aria-label="${t("Text")}" placeholder="${t("What to remember?")}"></textarea><div class="eo"></div><div class="ea"><button class="btn" value="no">${t("Cancel")}</button><button class="btn main" value="ok">${t("Save")}</button></div></form>`,
+      `<form method="dialog"><textarea id="ed" aria-label="${t("Text")}" placeholder="${t("What to remember?")}"></textarea><div class="tray"></div><div class="asks" role="alertdialog" aria-labelledby="sure" hidden><p id="sure"></p><button type="button" class="btn" data-e="stay">${t("Keep sending")}</button><button type="button" class="btn red" data-e="leave">${t("Discard")}</button></div><div class="eo"></div><div class="ea"><button class="btn" value="no">${t("Cancel")}</button><button class="btn main" value="ok">${t("Save")}</button></div></form>`,
       "ed",
     ),
-    T = $("#ed");
+    T = $("#ed"),
+    over = new AbortController(),
+    on = (k, f) => d.addEventListener(k, f, { signal: over.signal });
+  let waiting = false,
+    saving = false;
+  // The note is saved by itself when the last file arrives.
+  const tray = FILES.tray(d, n, () => {
+    const b = $(".ea .main", d),
+      left = tray.running();
+    if (!b) return;
+    if (waiting && !left) return save();
+    b.textContent = waiting ? `${t("Waiting for files")}: ${left}` : t("Save");
+    b.disabled = waiting;
+    if (!left) $(".asks", d).hidden = true;
+  });
   T.value = draft ?? n?.text ?? "";
   const size = () => {
     T.style.height = "auto";
@@ -878,14 +917,19 @@ function editor(n, draft, was) {
   T.setSelectionRange(T.value.length, T.value.length);
   const foot = () => {
     $(".eo", d).innerHTML =
-      `<button type="button" class="btn" data-e="s"><i class="dot" style="--c:${color(e.f || GENERAL)}"></i><span class="cut">${esc(e.f || t("General"))}</span>${ic("down", "v")}</button><button type="button" class="btn" data-e="g" style="max-width:210px">${ic("tag")}<span class="cut">${e.g.size ? [...e.g].map((g) => esc(g)).join(", ") : t("Tags")}</span>${ic("down", "v")}</button><button type="button" class="btn ${e.p ? "on" : ""}" data-e="p" aria-pressed="${e.p}">${ic("vault")}${t("Private")}</button>`;
+      `<button type="button" class="btn" data-e="f" title="${t("Add files")}" aria-label="${t("Add files")}">${ic("clip")}</button><button type="button" class="btn" data-e="s"><i class="dot" style="--c:${color(e.f || GENERAL)}"></i><span class="cut">${esc(e.f || t("General"))}</span>${ic("down", "v")}</button><button type="button" class="btn" data-e="g" style="max-width:210px">${ic("tag")}<span class="cut">${e.g.size ? [...e.g].map((g) => esc(g)).join(", ") : t("Tags")}</span>${ic("down", "v")}</button><button type="button" class="btn ${e.p ? "on" : ""}" data-e="p" aria-pressed="${e.p}">${ic("vault")}${t("Private")}</button>`;
   };
   foot();
-  d.onclick = (v) => {
+  on("click", (v) => {
     const b = v.target.closest("[data-e]");
     if (!b) return;
     const k = b.dataset.e;
-    if (k === "p") {
+    if (k === "stay") {
+      $(".asks", d).hidden = true;
+      T.focus();
+    } else if (k === "leave") end();
+    else if (k === "f") FILES.choose(b, tray.add);
+    else if (k === "p") {
       e.p = !e.p;
       foot();
     } else if (k === "s")
@@ -908,11 +952,36 @@ function editor(n, draft, was) {
           },
         },
       );
+  });
+  const end = () => {
+    over.abort();
+    tray.end();
+    shut();
+    if (d.open) d.close();
   };
-  const save = () => {
+  /* Files on their way would be lost. */
+  const leave = () => {
+    const left = tray.running();
+    if (!left) return end();
+    $("#sure").textContent = `${t("Files still being sent")}: ${left}`;
+    $(".asks", d).hidden = false;
+    $("[data-e=stay]", d).focus();
+  };
+  const save = async () => {
+    if (saving) return;
     const x = T.value.trim();
-    if (!x && !n?.data.length) return;
-    go(async () => {
+    if (!x && !n?.data.length && !tray.count()) return n ? say("A note needs a text or a file") : leave();
+    waiting = true;
+    if (tray.refresh() || tray.running()) return tray.tell();
+    if (tray.failed()) {
+      waiting = false;
+      tray.tell();
+      return say("Some files were not sent. Try again or remove them.", 6000);
+    }
+    saving = true;
+    $(".ea .main", d).disabled = true;
+    const files = tray.list();
+    try {
       const r = await api("remember", {
         text: x,
         space: e.f,
@@ -921,34 +990,54 @@ function editor(n, draft, was) {
         data: Object.fromEntries(n?.data || []),
         until: n?.until ?? null,
         from: n?.from || [],
+        ...(files ? { files } : {}),
         ...(n ? { replaces: n.id } : {}),
-      }).catch((err) => {
-        if (err) {
-          say(err.message, 8000);
-          editor(n, x, e);
-        }
-        throw 0;
       });
-      S.day = null;
-      await load();
-      const id = r.split(" ").pop();
-      S.sel = $("#stage") ? N.find((m) => m.id.startsWith(id))?.id || null : null;
-      await look();
-      redraw();
-      say("Saved");
-    });
-  };
-  $("form", d).onsubmit = (v) => {
-    d.onclick = null;
-    if (v.submitter?.value === "ok") save();
-  };
-  d.onclose = () => shut();
-  T.onkeydown = (v) => {
-    if (v.key === "Enter" && (v.ctrlKey || v.metaKey)) {
-      d.close();
-      save();
+      end();
+      go(async () => {
+        S.day = null;
+        await load();
+        const id = r.split(" ").pop();
+        S.sel = $("#stage") ? N.find((m) => m.id.startsWith(id))?.id || null : null;
+        await look();
+        redraw();
+        say("Saved");
+      });
+    } catch (err) {
+      saving = false;
+      if (!err) return;
+      // Sent too long ago: once more, and then it is saved.
+      if (files && tray.refresh(err.message)) return tray.tell();
+      waiting = false;
+      tray.tell();
+      say(err.message, 8000);
     }
   };
+  on("submit", (v) => {
+    v.preventDefault();
+    v.submitter?.value === "no" ? leave() : save();
+  });
+  on("cancel", (v) => {
+    if (v.target !== d) return;
+    v.preventDefault();
+    if (!P0) leave();
+  });
+  on("keydown", (v) => {
+    if (v.key === "Enter" && (v.ctrlKey || v.metaKey)) {
+      v.preventDefault();
+      save();
+    } else if (v.key === "Escape" && !P0) {
+      v.preventDefault();
+      leave();
+    }
+  });
+  // The system may close it without asking, as the second Back of a phone.
+  on("close", () => {
+    if (!d.open && T.isConnected && tray.running()) {
+      d.showModal();
+      leave();
+    } else end();
+  });
 }
 const places = () => [
   { v: "", l: t("General"), c: color(GENERAL) },
@@ -1012,7 +1101,7 @@ function side() {
   const r = (i, a, b) => `<dt>${ic(i)}${t(a)}</dt><dd>${b}</dd>`,
     ib = (a, i, l, k = "ib") =>
       `<button class="${k}" data-do="${a}" title="${t(l)}" aria-label="${t(l)}">${ic(i)}</button>`;
-  el.innerHTML = `<div class="top">${ib("close", "x", "Close")}<span class="grow"></span>${n.h.length && !S.day ? ib("versions", "hist", "History") : ""}${S.day ? `<button class="btn" data-do="bring">${ic("hist")}${t("Restore")}</button>` : ib("pin", "pin", n.pin ? "Unpin" : "Never gets old", n.pin ? "ib on" : "ib") + ib("fix", "vault", n.fix ? "Unlock note" : "Lock against changes", n.fix ? "ib on" : "ib") + (n.fix ? "" : ib("edit", "pen", "Edit") + ib("forget", "bin", "Forget"))}</div><div class="body"><div class="text ${x.length > 160 ? "long" : ""}">${esc(x)}</div>
+  el.innerHTML = `<div class="top">${ib("close", "x", "Close")}<span class="grow"></span>${n.h.length && !S.day ? ib("versions", "hist", "History") : ""}${S.day ? `<button class="btn" data-do="bring">${ic("hist")}${t("Restore")}</button>` : ib("pin", "pin", n.pin ? "Unpin" : "Never gets old", n.pin ? "ib on" : "ib") + ib("fix", "vault", n.fix ? "Unlock note" : "Lock against changes", n.fix ? "ib on" : "ib") + (n.fix ? "" : ib("edit", "pen", "Edit") + ib("forget", "bin", "Forget"))}</div><div class="body">${n.bare ? "" : `<div class="text ${x.length > 160 ? "long" : ""}">${esc(x)}</div>`}${FILES.details(n)}
  <dl>${r("space", "Folder", `<button class="pill" data-folder="${esc(full(n) || GENERAL)}"><i class="dot" style="--c:${SP[n.s][2]}"></i>${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</button>`)}${n.g.length ? r("tag", "Tags", n.g.map((g) => `<button class="pill" data-tag="${esc(g)}">${esc(g)}</button>`).join("")) : ""}${r("by", "Author", `<span class="pill">${esc(who(n.by))}</span>`)}${n.o || n.out ? r("down", "Origin", origin(n)) : ""}${r("cal", "Date", dd(n.d))}${n.end ? r("bin", "Erased on", `<span class="pill hot">${dd(dayOf(n.end))}</span>`) : ""}${n.until ? r("time", "Until", dd(dayOf(n.until))) : ""}${n.data.length && !n.data.some(([k]) => k === "session") ? r("sum", "Data", n.data.map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join("")) : ""}${n.c ? r("copy", "Conflict", `<button class="pill hot" data-do="versions">${n.c + 1} ${t("versions")}</button>`) : ""}${n.p ? r("vault", "Access", `<span class="pill hot">${ic("vault")}${t("Private")}</span>`) : ""}</dl>
  ${[
    ["Came from", from],
@@ -1029,6 +1118,7 @@ function side() {
 }
 
 /* Views */
+const CLIP = new Path2D(P.clip);
 let V = null;
 const VIEWS = {
   list(el, L) {
@@ -1061,7 +1151,7 @@ const VIEWS = {
         L.slice(a, b)
           .map(
             (n, i) =>
-              `<button draggable="true" class="r ${S.sel === n.id ? "sel" : ""}" tabindex="-1" data-note="${n.id}" style="top:${(a + i) * H}px"><i class="dot" style="--c:${SP[n.s][2]}"></i><span class="cut">${esc(n.x)}<small class="sub cut">${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}, ${esc(who(n.by))}</small></span><span class="tg">${n.g
+              `<button draggable="true" class="r ${S.sel === n.id ? "sel" : ""}" tabindex="-1" data-note="${n.id}" style="top:${(a + i) * H}px"><i class="dot" style="--c:${SP[n.s][2]}"></i><span class="cut">${esc(n.x)}<small class="sub cut">${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}, ${esc(who(n.by))}</small></span><span class="tg">${FILES.sign(n, small() ? 1 : 2)}${n.g
                 .slice(0, 2)
                 .map((g) => `<span class="pill">${esc(g)}</span>`)
                 .join(
@@ -1103,7 +1193,7 @@ const VIEWS = {
           : Object.keys(SP).map((s) => [s, L.filter((n) => n.s === s)])
       ).filter((c) => c[1].length),
       card = (n) =>
-        `<button draggable="true" class="k ${S.sel === n.id ? "sel" : ""}" data-note="${n.id}"><p>${esc(n.x)}</p><small>${esc(who(n.by))}, ${dd(n.d, { day: "numeric", month: "short" })}</small></button>`;
+        `<button draggable="true" class="k ${S.sel === n.id ? "sel" : ""}" data-note="${n.id}">${n.bare ? "" : `<p>${esc(n.x)}</p>`}${FILES.card(n)}<small>${esc(who(n.by))}, ${dd(n.d, { day: "numeric", month: "short" })}</small></button>`;
     el.innerHTML = `<div class="cols">${by.map(([s, c]) => `<section class="col" data-drop="${esc(s)}"><header><i class="dot" style="--c:${color(s)}"></i><h2>${esc(NAME.s(s))}</h2><span class="mute">${c.length}</span></header><div data-c="${esc(s)}">${c.slice(0, 40).map(card).join("")}</div></section>`).join("")}</div>`;
     $$("[data-c]", el).forEach((d, i) => {
       let n = 40;
@@ -1187,7 +1277,7 @@ const VIEWS = {
       was = "";
     }
     const card = (n) => {
-      return `<button class="tc${S.sel === n.id ? " sel" : ""}" data-note="${n.id}" style="--c:${SP[n.s][2]}">${ic(SP[n.s][3])}<span class="x">${esc(n.x)}</span><span class="by"><span class="cut">${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</span>${n.h.length ? `<span class="ed">${ic("hist")}${n.h.length}</span>` : ""}${av(n.by)}</span></button>`;
+      return `<button class="tc${S.sel === n.id ? " sel" : ""}" data-note="${n.id}" style="--c:${SP[n.s][2]}">${ic(SP[n.s][3])}<span class="x">${esc(n.x)}</span>${FILES.sign(n, 1)}<span class="by"><span class="cut">${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</span>${n.h.length ? `<span class="ed">${ic("hist")}${n.h.length}</span>` : ""}${av(n.by)}</span></button>`;
     };
     const label = (x) => (x.d === D0 ? t("today") : x.d === D0 - 1 ? t("yesterday") : dd(x.d, { weekday: "short" }));
     function show() {
@@ -1514,7 +1604,17 @@ const VIEWS = {
           c.fillStyle = "#a2a2a2";
           c.fillText(who(b.n.by), b.x + 28, b.y + 21.5);
           const dt = dd(b.n.d, { day: "numeric", month: "short" });
-          c.fillText(dt, b.x + CW - 12 - c.measureText(dt).width, b.y + 21.5);
+          const dx = b.x + CW - 12 - c.measureText(dt).width;
+          c.fillText(dt, dx, b.y + 21.5);
+          if (b.n.files.length) {
+            c.save();
+            c.translate(dx - 20, b.y + 9);
+            c.scale(0.65, 0.65);
+            c.lineWidth = 2;
+            c.strokeStyle = "#a2a2a2";
+            c.stroke(CLIP);
+            c.restore();
+          }
           c.font = '14px "Host Grotesk",sans-serif';
           c.fillStyle = "#f0f0f0";
           c.fillText(fit(c, b.n.x, CW - 24), b.x + 12, b.y + 47);
@@ -2248,7 +2348,7 @@ function surface(el, o) {
       const n = N.find((n) => n.id === over);
       tip.innerHTML =
         o.tip?.(over) ||
-        ((n) => (n ? `${esc(n.x.slice(0, 150))}<small>${esc(who(n.by))}, ${dd(n.d)}</small>` : ""))(n && then(n));
+        ((n) => (n ? `${esc(n.x.slice(0, 150))}<small>${esc(who(n.by))}, ${dd(n.d)}${n.files.length ? `, ${FILES.count(n.files.length)}` : ""}</small>` : ""))(n && then(n));
       tip.style.left = Math.min(e.clientX + 14, innerWidth - 300) + "px";
       tip.style.top = Math.min(e.clientY + 16, innerHeight - 90) + "px";
     }
@@ -2421,8 +2521,13 @@ const SECRETS = secrets({
   ais: () => A.map((a) => a.n),
   here: () => S.open && S.at === "secrets",
 });
+const FILES = files({
+  ...{ $, $$, S, esc, t, ic, all, who, dd, loc, api, go, say, pick, editor, gone, locked, pop, shut, coarse },
+  key: () => KEYS,
+  later: () => (S.stale = true),
+});
 const WIKI = wiki({
-  ...{ $, $$, S, F, esc, t, ic, all, full, color, who, dd, fold, loc, editor, draw, redraw, pick, origin, GENERAL },
+  ...{ FILES, $, $$, S, F, esc, t, ic, all, full, color, who, dd, fold, loc, editor, draw, redraw, pick, origin, GENERAL },
   icon: (p) => LOOK.get(p)?.icon || SP[split(p)[0]]?.[3] || "space",
 });
 const PAGE = {
@@ -2466,7 +2571,7 @@ const PAGE = {
    .slice(0, 10)
    .map(
      (n) =>
-       `<button class="ev" data-note="${n.id}">${av(n.by)}<span><p>${esc(n.x.split("\n")[0])}</p><small>${n.d === D0 ? t("today") : dd(n.d, { day: "numeric", month: "short" })}</small></span></button>`,
+       `<button class="ev" data-note="${n.id}">${av(n.by)}<span><p>${esc(n.x.split("\n")[0])}</p><small>${n.d === D0 ? t("today") : dd(n.d, { day: "numeric", month: "short" })}</small></span>${FILES.sign(n, 1)}</button>`,
    )
    .join("")}</section>
  <section class="tile net"><h2><span class="grow">${t("Graph")}</span><button class="ib" data-go="graph" aria-label="${t("Open graph")}">${ic("fit")}</button></h2><div class="in" id="net"></div></section>
@@ -2977,11 +3082,13 @@ const DO = {
             k,
             by: j.by,
             d: dayOf(j.at),
+            tag: j.files?.length ? FILES.count(j.files.length) : "",
             text:
               j.text ||
               Object.entries(j.data || {})
                 .map((x) => x.join("="))
-                .join(" "),
+                .join(" ") ||
+              named(j.files || []),
             diff() {
               return diff(n.x, this.text);
             },
@@ -3546,7 +3653,7 @@ document.addEventListener("keydown", (e) => {
         shut();
         f.isConnected && f.focus();
       }
-    } else if (S.sel && !$("#dlg").open) DO.close();
+    } else if (S.sel && !$("dialog[open]")) DO.close();
   } else if (e.key === "/" && !/INPUT|TEXTAREA/.test(document.activeElement.tagName) && $("#q")) {
     e.preventDefault();
     $("#q").focus();
