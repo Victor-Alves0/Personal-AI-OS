@@ -385,7 +385,7 @@ mod tests {
         assert!(l.is_empty());
         l.stop("do it", "", 1);
         l.stop("do it", "done", 2);
-        assert_eq!(l.text().matches("do it").count(), 1);
+        assert_eq!(l.text().matches("- do it").count(), 1);
         l.prompt("and this", 3);
         assert!(l.text().contains("stopped before answering the last one"));
         assert_eq!(l.space(), "sessions/x");
