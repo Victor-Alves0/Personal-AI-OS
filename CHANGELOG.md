@@ -1,0 +1,24 @@
+# Changelog
+
+What people notice in each version, in the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+Nothing has been released yet. This is what `main` has, and will become 0.1.0.
+
+### Added
+
+- Encrypted vault, with notes that are saved, searched, read, counted, added up, forgotten, imported and exported in the terminal, on Linux, macOS and Windows ([#7](https://github.com/Victor-Alves0/Personal-AI-OS/pull/7)).
+- `paios connect`: Claude Code, Codex and other AIs share the memory through MCP, each with its own permissions ([#8](https://github.com/Victor-Alves0/Personal-AI-OS/pull/8)). Also Antigravity, Gemini CLI and DeepSeek ([#9](https://github.com/Victor-Alves0/Personal-AI-OS/pull/9)).
+- Private notes, which ask for the password on every reading, and `paios allow` to show them to one AI for a while ([#9](https://github.com/Victor-Alves0/Personal-AI-OS/pull/9)).
+- `paios config`: when the vault locks by itself ([#9](https://github.com/Victor-Alves0/Personal-AI-OS/pull/9)).
+- `paios copy` and `paios restore`: encrypted copies and sync through any folder ([#10](https://github.com/Victor-Alves0/Personal-AI-OS/pull/10)), through a cloud with rclone, or through a private git repository ([#15](https://github.com/Victor-Alves0/Personal-AI-OS/pull/15)).
+- Recovery key for a forgotten password ([#12](https://github.com/Victor-Alves0/Personal-AI-OS/pull/12)).
+- Signature of the owner, with Ed25519 and ML-DSA-65: a false vault is refused and announced ([#13](https://github.com/Victor-Alves0/Personal-AI-OS/pull/13)).
+- Versions: the history of a note, and earlier days of the whole vault ([#14](https://github.com/Victor-Alves0/Personal-AI-OS/pull/14)).
+- `paios ui`: everything in the browser, in English and Portuguese ([#16](https://github.com/Victor-Alves0/Personal-AI-OS/pull/16)).
+- Sessions: each session of Claude Code, Codex, Gemini CLI or Antigravity is recorded by `paios` as one note, and the next one in the same project starts from it. `paios connect --no-sessions` and `paios config sessions off` turn it off ([#17](https://github.com/Victor-Alves0/Personal-AI-OS/pull/17)).
+
+### Changed
+
+- The vault format is now version 2. Vaults made before [#13](https://github.com/Victor-Alves0/Personal-AI-OS/pull/13) do not open.
