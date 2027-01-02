@@ -857,7 +857,7 @@ fn hooks_come_and_go_with_the_connection() {
     assert_eq!(out.matches("sessions will be recorded").count(), 3, "{out}");
     assert!(out.contains("type /hooks in it"), "{out}");
     let with = read();
-    assert!(with.contains("beep") && with.matches(" hook --client claude --vault /").count() == 5, "{with}");
+    assert!(with.contains("beep") && with.matches(" hook --client claude --vault ").count() == 5, "{with}");
     for f in [".codex/hooks.json", ".gemini/settings.json", ".gemini/config/hooks.json"] {
         assert!(std::fs::read_to_string(h.0.join(f)).unwrap().contains(" hook --client "), "{f}");
     }
