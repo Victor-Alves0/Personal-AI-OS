@@ -109,6 +109,9 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
  "text":"…","space":"…","tags":["…"],"data":{"amount":12.5},"until":1830297600,"private":true,"from":["<id>"]}
 {"clock":8,"at":1798761700,"by":"owner","forget":"<id>","everywhere":true}
 {"clock":9,"at":1798761800,"by":"owner","folder":"work/house","icon":"house","color":"#3db4ff"}
+{"clock":10,"at":1798761900,"by":"owner","skill":"<id>","replaces":["<device>-<n>"],"waiting":true,
+ "files":[{"path":"SKILL.md","text":"…"},{"path":"assets/logo.png","base64":"…"}]}
+{"clock":11,"at":1798762000,"by":"owner","use":"fill-forms","ais":{"claude":true,"codex":false},"rest":true}
 ```
 
 - `id`: 80 random bits in 16 characters of `0123456789abcdefghjkmnpqrstvwxyz`.
@@ -118,8 +121,10 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 - `from`: the notes that led to this one.
 - `folder`: the look of a folder; the last one wins. With `gone`, an empty folder is removed. Folders need no record to exist.
 - `forget` is final, and wins over edits made elsewhere. With `everywhere`, the note must leave the files set aside too.
+- `skill`: a whole skill, whose name and description are in the header of `SKILL.md`. With `waiting`, an AI proposed it and the person has not accepted it. `replaces` and `forget` work as for notes. At most 8 MB and 500 files, so that it fits in one record.
+- `use`: which AIs have the skill of this name; the last one wins. `rest` is for the AIs not listed. Without this record, none has it.
 - Dates are seconds since 1970, in UTC. Empty fields are left out.
-- A record with an unknown field is reported and skipped, never rewritten.
+- A record with an unknown field or of an unknown kind is reported and skipped, never rewritten. A program from before the skills opens the vault and keeps them.
 
 ## Reading after an accident
 

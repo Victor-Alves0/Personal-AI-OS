@@ -6,7 +6,8 @@
 //! in the same place before asking for the password.
 
 use crate::recovery::LETTERS;
-use crate::{Error, FORMAT, Random, Result, base64, files};
+use crate::{Error, FORMAT, Random, Result, files};
+use paios_core::base64;
 use paios_core::json::{Json, object};
 use paios_crypto::blake2b;
 use paios_crypto::owner::{self, Owner};

@@ -1,7 +1,8 @@
 //! The recovery key: another way to reach the vault key, for whoever forgets
 //! the password. Long and random, so it needs no slow function in front.
 
-use crate::{Error, Random, Result, base64};
+use crate::{Error, Random, Result};
+use paios_core::base64;
 use paios_core::json::{Json, object};
 use paios_crypto::{self as crypto, Key, SALT};
 

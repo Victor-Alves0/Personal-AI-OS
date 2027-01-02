@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "skills/mod.rs"]
+mod skills;
+
 /// A computer, and where it finds the programs for remote copies.
 struct Home(PathBuf, Option<PathBuf>);
 
@@ -29,7 +32,7 @@ impl Home {
         // Never the real AIs of whoever runs the tests.
         let path = [Some(self.0.join("bin")), self.1.clone()];
         c.env("PATH", std::env::join_paths(path.iter().flatten()).unwrap());
-        for v in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+        for v in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DSH_HOME"] {
             c.env_remove(v);
         }
         for v in ["HOME", "USERPROFILE", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"] {

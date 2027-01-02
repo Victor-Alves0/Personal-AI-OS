@@ -13,6 +13,7 @@ mod remote;
 mod service;
 mod session;
 mod settings;
+mod skills;
 mod ui;
 
 use args::{Args, data_field, duration};
@@ -80,6 +81,21 @@ paios: one memory for all your AIs
   paios history ID       [N]             the versions of a note, or one of them
   paios revert ID        N | --at DATE   take a note back to one of them, even if
                                          it was forgotten since
+
+  paios skills [WORDS]                   the skills of your AIs, kept once
+  paios skill add FOLDER|ADDRESS [NAME]... [--to AI]... [--print]
+                                         shows what it has, and gives it to every
+                                         connected AI, or only to some. --print
+                                         shows all its text and adds nothing
+  paios skill bring [NAME]... [--all]    those already in your AIs
+  paios skill on|off NAME [AI]...        who uses it
+  paios skill show NAME [FILE]
+  paios skill remove NAME
+  paios skill accept|reject NAME         what an AI proposed
+  paios skill pull|push NAME AI          when it was changed in the folder of an
+                                         AI: keep that, or go back to the vault's
+  paios skill history NAME               its versions
+  paios skill revert NAME N
 
   paios import FILE|-    one JSON note per line: {\"text\":\"...\"}
   paios export           the same format, NOT encrypted, to the output
@@ -319,6 +335,8 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             Ok(format!("This computer now takes this vault as yours. Its code: {}", code.map_err(|e| e.to_string())?))
         }
         "config" => config(a, &place),
+        "skills" => skills::list(a, &place),
+        "skill" => skills::command(a, &place),
         "disconnect" => connect::disconnect(a, &place),
         "clients" => connect::list(a, &place),
         "mcp" => {

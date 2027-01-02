@@ -6,6 +6,7 @@ use crate::record::{self, Live};
 use crate::remote::{Place, Trouble, hurry};
 use crate::service::{Service, envelope, is_of};
 use crate::settings::{NEVER, Settings};
+use crate::skills::Skills;
 use paios_core::json::{Json, object};
 use paios_core::{Access, Id};
 use paios_platform::channel::{self, Connection, Listener};
@@ -60,6 +61,7 @@ struct Session {
     alerts: Mutex<Vec<String>>,
     /// What the AIs are doing now. Held before the service, never after.
     live: Mutex<Vec<Live>>,
+    skills: Skills,
 }
 
 #[derive(Default)]
@@ -283,8 +285,15 @@ impl Session {
 
     /// Copies soon after each change, and looks for news now and then.
     fn keep_copies(&self) {
+        let skills = || {
+            let news = self.skills.keep(&self.service, &self.dir);
+            guard(&self.alerts).extend(news);
+        };
+        // First, because a copy may take long.
+        skills();
         loop {
             self.copy(Why::Time);
+            skills();
             let (flag, bell) = &self.changed;
             let waiting = bell.wait_timeout_while(guard(flag), LOOK, |changed| !*changed);
             let changed = waiting.map(|(f, _)| *f).unwrap_or(false);
@@ -490,6 +499,16 @@ impl Session {
                     Some("sync") => Ok(self.copy(Why::Asked)),
                     Some("copies") => Ok(self.copies()),
                     Some("lock") => self.close(Some(&mut c)),
+                    Some(op @ ("skills" | "skill")) => {
+                        let a = self.skills.answer(&self.service, &self.dir, &r, |p| self.check(p));
+                        if op == "skill" {
+                            *guard(&self.used) = Moment::now();
+                        }
+                        if op == "skill" && a.is_ok() {
+                            self.saved();
+                        }
+                        a
+                    }
                     op => {
                         // Asking for the status is not using the vault.
                         if op != Some("status") {
@@ -503,9 +522,7 @@ impl Session {
                             service.as_mut().ok_or("locked")?.answer(&access, &r)
                         });
                         if a.is_ok() && matches!(op, Some("remember" | "forget" | "import" | "revert" | "folder")) {
-                            self.changes.fetch_add(1, Relaxed);
-                            *guard(&self.changed.0) = true;
-                            self.changed.1.notify_one();
+                            self.saved();
                         }
                         match op {
                             Some("status") => a.map(|a| self.with_alerts(format!("open, {a}\n{}", self.times()))),
@@ -519,6 +536,13 @@ impl Session {
                 return;
             }
         }
+    }
+
+    /// Tells the screens, and whoever updates the copies.
+    fn saved(&self) {
+        self.changes.fetch_add(1, Relaxed);
+        *guard(&self.changed.0) = true;
+        self.changed.1.notify_one();
     }
 
     fn times(&self) -> String {
@@ -642,6 +666,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         changes: AtomicU64::new(0),
         alerts: Mutex::default(),
         live: Mutex::default(),
+        skills: Skills::default(),
     });
     let timer = session.clone();
     std::thread::spawn(move || {

@@ -114,6 +114,21 @@ paios profile                      # what is told in this folder
 paios config profile off
 ```
 
+### Skills
+
+Keep a skill once, and every AI you connected has it. Claude Code, Codex, Gemini CLI, Antigravity and DeepSeek Harness receive it in their own folder; the others ask for it through the bridge.
+
+```sh
+paios skill bring                      # those already in your AIs
+paios skill bring fill-forms
+paios skill add ~/Downloads/fill-forms --to claude --to codex
+paios skill add https://github.com/NAME/REPOSITORY --print   # read it first
+paios skill off fill-forms codex
+paios skills
+```
+
+Before the password, it shows what the skill contains, and not whether it is good: **an AI follows a skill and may run its programs**. An AI can propose one, which waits for `paios skill accept`. A skill that is on can be read on the disk, also with the vault locked. [How it works](docs/architecture/README.md#skills).
+
 ### Private notes
 
 Save with `--private` what no AI should see. From then on, reading it takes the vault password every time, even in your own terminal. An AI that can run commands does not get around this, because it does not know the password.

@@ -63,14 +63,18 @@ const PROGRAMS: [Program; 4] = [
 
 const NAME: &str = "paios";
 
+/// The folder of an AI: where a variable says, or inside the person's home.
+pub fn folder(var: &str, folders: &[&str]) -> Option<PathBuf> {
+    let set = |v: &str| std::env::var_os(v).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let moved = (!var.is_empty()).then(|| set(var)).flatten();
+    let home = || set(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    moved.or_else(|| Some(folders.iter().fold(home()?, |d, f| d.join(f))))
+}
+
 impl Program {
     fn path(&self) -> Option<PathBuf> {
         let (var, folders, file) = self.file;
-        let set = |v: &str| std::env::var_os(v).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let moved = (!var.is_empty()).then(|| set(var)).flatten();
-        let home = || set(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-        let dir = moved.or_else(|| Some(folders.iter().fold(home()?, |d, f| d.join(f))))?;
-        Some(dir.join(file))
+        Some(folder(var, folders)?.join(file))
     }
 
     fn handler(&self, command: &[&str], seconds: u64) -> Json {

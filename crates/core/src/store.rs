@@ -2,6 +2,7 @@
 
 use crate::event::{Body, Event, Folder, Id, Note, VersionId};
 use crate::index::Index;
+use crate::skill::Skills;
 use crate::{Error, Result, invalid};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -115,8 +116,10 @@ pub struct Store {
     /// Live notes by the hash of their text, to avoid duplicates.
     same: HashMap<u64, Vec<u32>>,
     hasher: RandomState,
-    clock: u64,
+    pub(crate) clock: u64,
     index: Index,
+    /// Apart from the notes, and never found among them.
+    pub skills: Skills,
 }
 
 fn is_name(s: &str) -> bool {
@@ -177,6 +180,7 @@ impl Store {
                 if everywhere {
                     self.erased.insert(id);
                 }
+                self.skills.forget(&id);
                 self.heads.remove(&id).unwrap_or_default()
             }
             Body::Folder(f) => {
@@ -186,7 +190,11 @@ impl Store {
                 }
                 Vec::new()
             }
-            Body::Put { id, .. } if self.forgotten.contains(&id) => Vec::new(),
+            Body::Put { id, .. } | Body::Skill { id, .. } if self.forgotten.contains(&id) => Vec::new(),
+            body @ (Body::Skill { .. } | Body::Use(_)) => {
+                self.skills.place(version, event.clock, event.at, event.by, body);
+                Vec::new()
+            }
             // Its replacement came first.
             Body::Put { .. } if self.outdated.remove(&version) => Vec::new(),
             Body::Put { id, replaces, note } => {
