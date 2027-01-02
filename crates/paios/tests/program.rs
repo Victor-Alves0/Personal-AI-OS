@@ -799,6 +799,8 @@ fn the_screens_do_everything() {
     assert!(p.ok(r#"{"op":"state"}"#).contains(r#""idle":"5m""#));
     p.ok(r#"{"op":"settings","profile":"off"}"#);
     assert!(p.ok(r#"{"op":"state"}"#).contains(r#""profile":"off""#));
+    assert!(p.ok(r#"{"op":"meaning","on":false}"#).contains("only by words"));
+    assert!(p.ok(r#"{"op":"state"}"#).contains(r#""meaning":"off""#));
     p.ok(r#"{"op":"lock"}"#);
     assert_eq!(p.ask(r#"{"op":"notes","from":0}"#).0, 423);
 }

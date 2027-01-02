@@ -74,6 +74,22 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 3. The answer has one line per result, or "nothing found". When only part of the question matched, it says "weak matches". With fewer than 20 notes, less of it has to match.
 4. The AI chooses, and asks for the text with `read`.
 
+### Searching by meaning
+
+Optional, and off by default. `paios config meaning on` downloads a small public model ([study 008](../research/008-hermeneia.md)), and the search then also finds what says the same in other words or languages.
+
+1. **The model is a table** with a list of 256 numbers, a vector, for each of 250,000 pieces of words. The vector of a text is the average of its pieces, and two texts are close when their vectors point the same way. This is plain Rust in `core`, without a neural network to run.
+2. **The same filters come before.** A note that the AI may not see is not compared, and does not change the result for the others.
+3. **Words and meaning are added.** The words weigh as much as the part of the question that they found, so a name or a number still decides. What the words do not find, as in another language, is left to the meaning.
+4. **A note without any word of the question appears only if it is clearly closer than the others usually are.** If none is, the answer is still "nothing found".
+5. A long note is compared in parts of 128 pieces, and the closest part counts. It is also the excerpt shown.
+
+- **No language is treated apart.** There is no list of common words: the model itself gives short vectors to pieces that say little, in any language.
+- **Only the two public files are fetched**, by the `curl` of the system, from a fixed version. Their size and SHA-512 are in the program, and another content is refused. Nothing about the person is sent.
+- **The vectors of the notes stay in memory**, and are made again at every opening. They say something about the notes, so they never touch the disk.
+- If the files are missing or damaged, the search goes by words, and the person is told.
+- The choice is of each computer. Searches in earlier days (`--at`) go by words.
+
 ### Old and repeated notes
 
 **By default, age only decides between similar results.** In the search a note loses 5% of its score in a month and never more than 10%, so one that is 12% better always wins, however old. Correcting a note makes it recent again. The folder `profile` and pinned notes do not age. The person can change the time (`paios config old`), leave old notes out of the search (`paios config aging hide`), which then says so when it finds nothing and still reaches them by date, or turn it all off.
@@ -298,6 +314,8 @@ The details are in [vault format](vault-format.md).
 - **Indexes never touch the disk.** They are rebuilt when opening.
 - **One writer.** A file lock prevents two cores on the same vault.
 
+The model of the [search by meaning](#searching-by-meaning), if the person wants it, is not in the vault nor in its copies. It is in the folder `model`, next to the settings of this computer, and is public.
+
 **Simultaneous edits.** If two devices change the same memory while apart, both versions are kept and the conflict is shown.
 
 **Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Four limits: each device erases only its own files, when it next opens, and the copies follow; the earlier versions in the copies keep the memory until they expire, unless it is forgotten with `--everywhere`; copies that are not connected keep it until they are; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten, except those of sessions.
@@ -459,7 +477,8 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D23 | Old notes are erased by default, after a notice | Never; only when asked | Chosen by the owner of the project: the memory stays small without work, and pinning is one press | People lose what they wanted |
 | D22 | Secrets added by the vault, in a place that the person chose | Giving them to the AI; a mark replaced anywhere; a proxy that opens encrypted traffic | The AI never has it, and nothing is installed between the person and the sites | The terminal needs the same guarantee |
 | D24 | The origin declared by the AI, and the mark of outside content written when saving | Guessing it from the text; working it out on every reading | No language is assumed, and erasing a source does not clean what came from it | AIs turn out to declare it wrongly most of the time |
-| D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
+| D11 | Vectors optional, without a vector database | On by default | The gain is mostly across languages ([study 006](../research/006-thesaurus.md)), and it takes a download | The model gets much smaller |
+| D25 | A static model, read by our own code, added to the words | A neural network; a program or service for it; vectors alone | No dependency, 76 MB, and 22 ms to search 50,000 notes ([study 008](../research/008-hermeneia.md)) | A model of this size does much better in the languages where this one is weak |
 
 **Still open:** the final name of the command.
 
@@ -469,7 +488,6 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 |---|---|---|
 | New AI or program | MCP | `paios connect` |
 | New place for copies | `paios copy` | A folder, or a kind of address in `remote.rs` |
-| Search by meaning | New index in `core` | Optional local model |
 | Writing with the vault closed | Inbox | Hybrid public key |
 | Attachments | New folder in the vault | Encryption in blocks |
 | Phone | `core`, `vault` and `crypto` as a library | New `platform` |
@@ -486,7 +504,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | **3. Memory** | The five operations work in the terminal | Done |
 | **4. LLMs** | Claude Code and Codex read and write the same memory | Done |
 | **5. Copies and sync** | Vault restored on another computer, from each destination | Done |
-| **6. Search by meaning** | Measured gain over the word search | Next; measured, not built |
+| **6. Search by meaning** | Measured gain over the word search | Done, optional; helps less in languages with little text |
 | **7. Interface** | Everything the terminal does with notes, AIs and copies, on computers and small screens | Done; to be refined |
 | **8. Sessions** | A session in one AI goes on in another, without asking for it | Done for four programs |
 | **9. Skills** | A skill kept once is used by two different AIs | Done; seen by the real Claude Code and Codex |
