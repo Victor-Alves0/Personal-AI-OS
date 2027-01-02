@@ -336,8 +336,9 @@ async function state() {
     sp: new Set(a.spaces || []),
     r: S.allowed?.includes(a.name),
   }));
-  K = (s.copies || []).map((a) => ({
+  K = (s.copies || []).map((a, i) => ({
     a,
+    e: s.every?.[i] || "",
     i: PLACE(a)[0],
     n: PLACE(a)[1],
     ...(S.copies || []).find((c) => c.place === a),
@@ -2355,6 +2356,7 @@ const SETS = {
   max: ["1h", "8h", "1d", "never"],
   sessions: ["30d", "90d", "365d", "never", "off"],
   window: ["1m", "2m", "5m", "off"],
+  every: ["10m", "30m", "2h", "12h", "1d", "never"],
   aging: ["less", "hide", "off"],
   erase: ["180d", "365d", "730d", "off"],
   old: ["30d", "90d", "180d", "365d"],
@@ -2369,7 +2371,7 @@ const SORT = { new: "Newest", old: "Oldest", az: "A–Z", edits: "Most edited" }
       : k === "language"
         ? LANGUAGES[v]?.name || t("From the browser")
         : v === "never"
-          ? t(k === "sessions" ? "Always" : "Never")
+          ? t({ sessions: "Always", every: "On opening and closing" }[k] || "Never")
           : k === "aging" && v !== "off"
             ? t(v === "hide" ? "Left out" : "Weigh less")
             : v === "off"
@@ -2470,7 +2472,7 @@ const PAGE = {
     }</main>`;
   },
   copies: () =>
-    `<main class="page"><div class="head">${burger()}<h1>${t("Copies")}</h1><span class="n">${K.length}</span>${K.length ? `<button class="btn" data-do="sync">${t("Update")}</button>` : ""}<button class="btn main" data-do="place">${ic("plus")}<span>${t("Add")}</span></button></div>${K.length ? `<section class="sheet">${K.map((k, i) => `<div class="li"><div class="ico">${ic(k.i)}</div><div class="what"><h2>${t(k.n)}</h2><small style="overflow-wrap:anywhere">${esc(k.a)}</small></div><div class="meta">${k.error ? `<span class="pill" style="height:auto;white-space:normal;border-radius:12px"><i class="dot" style="--c:var(--amber)"></i>${esc(k.error)}</span>` : `<span class="pill"><i class="dot" style="--c:${k.at ? "var(--lime)" : "#888"}"></i>${t(k.at ? "Up to date" : "Updating")}</span>${k.at ? `<span class="pill">${ago(k.at)}</span>` : ""}`}</div><button class="ib" data-off="${i}" title="${t("Remove")}" aria-label="${t("Remove")}">${ic("bin")}</button></div>`).join("")}</section>` : `<p class="mute">${t("No copies. If this disk fails, the vault is lost.")}</p>`}</main>`,
+    `<main class="page"><div class="head">${burger()}<h1>${t("Copies")}</h1><span class="n">${K.length}</span>${K.length ? `<button class="btn" data-do="sync">${t("Update")}</button>` : ""}<button class="btn main" data-do="place">${ic("plus")}<span>${t("Add")}</span></button></div>${K.length ? `<section class="sheet">${K.map((k, i) => `<div class="li"><div class="ico">${ic(k.i)}</div><div class="what"><h2>${t(k.n)}</h2><small style="overflow-wrap:anywhere">${esc(k.a)}</small></div><div class="meta">${k.error ? `<span class="pill" style="height:auto;white-space:normal;border-radius:12px"><i class="dot" style="--c:var(--amber)"></i>${esc(k.error)}</span>` : `<span class="pill"><i class="dot" style="--c:${k.at ? "var(--lime)" : "#888"}"></i>${t(k.at ? "Up to date" : "Updating")}</span>${k.at ? `<span class="pill">${ago(k.at)}</span>` : ""}`}</div>${k.e ? `<button class="btn" data-every="${i}" aria-haspopup="listbox" aria-label="${t("How often")}: ${esc(label("every", k.e))}">${esc(label("every", k.e))}${ic("down", "v")}</button>` : ""}<button class="ib" data-off="${i}" title="${t("Remove")}" aria-label="${t("Remove")}">${ic("bin")}</button></div>`).join("")}</section>` : `<p class="mute">${t("No copies. If this disk fails, the vault is lost.")}</p>`}</main>`,
   options() {
     const r = (a, c) => `<div class="li"><div class="what">${t(a)}</div>${c}</div>`,
       b = (a, x) => `<button class="btn" data-do="${a}">${t(x)}</button>`;
@@ -3027,32 +3029,15 @@ const DO = {
     );
     $("#cp").onclick = () => clip(t("Connect to Personal AI OS:") + " " + x);
   },
-  place() {
-    const M = { usb: ["Folder", ""], cloud: ["Cloud", "rclone:"], repo: ["GitHub", "git:https://github.com/"] };
-    const d = ask(
-      "New copy",
-      `<div class="pick">${Object.keys(M)
-        .map((i) => `<button type="button" data-i="${i}">${ic(i)}${t(M[i][0])}</button>`)
-        .join("")}</div>`,
-    );
-    $(".pick", d).onclick = (e) => {
-      const b = e.target.closest("button");
-      if (!b) return;
-      const i = b.dataset.i;
-      ask(M[i][0], inp("addr", "Address", "text", M[i][1]), "Add", () => {
-        const a = $("#addr").value.trim();
-        if (a)
-          go(async () => {
-            say("Checking", 6e5);
-            await api("copy", { place: a });
-            await state();
-            draw();
-            say("Added");
-            setTimeout(turn, 4000);
-          });
-      });
-    };
-  },
+  place: () =>
+    whereto("New copy", "Add", "", async (place) => {
+      say("Checking", 6e5);
+      await api("copy", { place });
+      await state();
+      draw();
+      say("Added");
+      setTimeout(turn, 4000);
+    }),
   pass() {
     ask(
       "Change password",
@@ -3081,19 +3066,101 @@ const DO = {
       });
     });
   },
-  bringvault() {
-    ask("Bring a copy", inp("from", "Folder, rclone:… or git:…"), "Bring", () => {
-      const place = $("#from").value;
-      go(async () => {
+  bringvault: () =>
+    whereto(
+      "Bring a copy",
+      "Bring",
+      `<label class="asof"><span class="mute">${t("As it was on, if not the latest")}</span><div class="field"><input id="at" type="date"></div></label>`,
+      async (place, at) => {
         say("Bringing", 6e5);
-        const r = await api("bring", { place });
+        const r = await api("bring", { place, at });
         await state();
         draw();
         say(r.code ? t("Vault code") + ": " + r.code : "The vault in the copy was altered", 15e3);
-      });
-    });
-  },
+      },
+    ),
 };
+/* Where a copy goes, or comes from. */
+function whereto(title, ok, more, fn) {
+  const ready = (name, field, put = (x) => x) =>
+      ask(name, field + more, ok, () => {
+        const a = $("#addr").value.trim(),
+          at = $("#at")?.value || "";
+        if (a) go(() => fn(put(a), at));
+      }),
+    pick = (d, f) => {
+      $(".pick", d).onclick = (e) => {
+        const b = e.target.closest("button");
+        if (b) go(() => f(b.dataset.i));
+      };
+    },
+    choose = (name, list, f) =>
+      pick(
+        ask(
+          name,
+          `<div class="pick">${list.map(([i, icon, l]) => `<button type="button" data-i="${esc(i)}">${ic(icon)}${esc(l)}</button>`).join("")}</div>`,
+        ),
+        f,
+      ),
+    site = (x) => `<a class="btn main" href="${x}" target="_blank" rel="noopener noreferrer">${t("Open the page")}</a>`,
+    repo = (user) =>
+      ready(
+        user ? `GitHub: ${user}` : "GitHub",
+        inp("addr", "Name of the private repository", "text", user ? "memory" : "https://"),
+        (a) => (a.startsWith("git:") ? a : a.includes("/") ? "git:" + a : "github:" + a),
+      ),
+    github = async () => {
+      say("Checking", 6e5);
+      const g = await api("github");
+      say("", 1);
+      if (!g.git || !g.gh) {
+        const x = g.git ? "https://cli.github.com" : "https://git-scm.com/downloads";
+        ask(
+          g.git ? "Install GitHub CLI" : "Install Git",
+          `<p class="mute">${t("It keeps your account. Then come back here.")}</p>${site(x)}`,
+        );
+        return;
+      }
+      if (g.user) return repo(g.user);
+      const s = await api("signin"),
+        d = ask(
+          "Sign in to GitHub",
+          `<p class="mute">${t("Type this code on the page of GitHub:")}</p><div class="code"><code class="grow">${esc(s.code)}</code><button type="button" class="ib" id="cp" aria-label="${t("Copy")}">${ic("copy")}</button></div>${site(s.address)}`,
+        ),
+        box = $("form", d);
+      $("#cp").onclick = () => clip(s.code);
+      while (d.open && box.isConnected) {
+        await new Promise((r) => setTimeout(r, 3000));
+        if (!d.open || !box.isConnected) return;
+        const user = (await api("github").catch(() => ({}))).user;
+        if (user && d.open && box.isConnected) return repo(user);
+      }
+    },
+    cloud = async () => {
+      const list = await api("clouds");
+      if (!list.length) {
+        ask(
+          "Cloud",
+          `<p class="mute">${t("Install rclone and add your account with: rclone config")}</p>${site("https://rclone.org/downloads/")}`,
+        );
+        return;
+      }
+      choose(
+        "Cloud",
+        list.map((n) => [n, "cloud", n]),
+        (n) => ready(n, inp("addr", "Address", "text", `rclone:${n}:memory`)),
+      );
+    };
+  choose(
+    title,
+    [
+      ["usb", "usb", t("Folder")],
+      ["cloud", "cloud", t("Cloud")],
+      ["repo", "repo", "GitHub"],
+    ],
+    (i) => ({ usb: () => ready("Folder", inp("addr", "Address")), cloud, repo: github })[i](),
+  );
+}
 /* What must be written down. Shown once. */
 function paper({ key, code }, then) {
   const row = (l, x, id) =>
@@ -3284,6 +3351,21 @@ document.addEventListener("click", (e) => {
             if (k === "idle" || k === "max") say("From the next time it opens");
           });
         },
+      },
+    );
+  } else if (d.every) {
+    const k = K[+d.every];
+    menu(
+      b,
+      [...new Set([...SETS.every, k.e])].map((v) => ({ v, l: label("every", v) })),
+      {
+        sel: new Set([k.e]),
+        pick: (time) =>
+          go(async () => {
+            await api("every", { place: k.a, time });
+            await state();
+            draw();
+          }),
       },
     );
   } else if (d.off)

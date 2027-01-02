@@ -4,6 +4,7 @@
 mod args;
 mod clients;
 mod connect;
+mod github;
 mod hook;
 mod hooks;
 mod mcp;
@@ -58,8 +59,12 @@ paios: one memory for all your AIs
 
   paios copy PLACE [--off]               keep an encrypted copy there, and receive
                                          what other devices put in it. PLACE is a
-                                         folder, rclone:REMOTE:PATH for a cloud, or
-                                         git:ADDRESS for a private repository
+                                         folder, rclone:REMOTE:PATH for a cloud,
+                                         github:NAME, which creates the private
+                                         repository if there is none, or git:ADDRESS
+  paios copy PLACE --every 30m           how often a cloud or a repository is updated
+                                         while the vault is open: 10m or more, or
+                                         never, for only when it opens and closes
   paios copies                           where they are and how they are
   paios sync                             update them now
   paios versions                         the days kept in the copies. search, read,
@@ -571,9 +576,10 @@ fn outside(t: Trouble) -> Fail {
 }
 
 /// A place for copies, as it was written.
-fn destination(a: &mut Args) -> Result<remote::Place, Fail> {
+fn destination(a: &mut Args, create: bool) -> Result<remote::Place, Fail> {
     let place = remote::Place(a.text()?);
     a.end()?;
+    let place = github::place(place, create)?;
     place.check().map_err(Fail::Usage)?;
     Ok(place)
 }
@@ -585,12 +591,23 @@ fn name(folder: &Path) -> Result<remote::Place, Fail> {
 
 fn copy(mut a: Args, place: &Place) -> Result<String, Fail> {
     let off = a.flag("off");
-    let copy = destination(&mut a)?;
+    let every = a.one("every");
+    let copy = destination(&mut a, !off)?;
     if off {
         remove_copy(place, copy)?;
         return Ok("no longer updated, its files were left there".into());
     }
+    if let Some(time) = &every {
+        // Checked before anything is sent.
+        Settings::load(&place.private()?)?.set_every(&copy, time).map_err(Fail::Usage)?;
+    }
     let copy = add_copy(place, copy)?;
+    if let Some(time) = every {
+        let dir = place.private()?;
+        let mut s = Settings::load(&dir)?;
+        s.set_every(&copy, &time)?;
+        s.save(&dir)?;
+    }
     match place.client() {
         Ok(mut c) => Ok(c.ask("sync", vec![])?),
         _ => Ok(format!("{}: will be filled at the next unlock", copy.0)),
@@ -637,7 +654,7 @@ fn add_copy(place: &Place, mut copy: remote::Place) -> Result<remote::Place, Fai
 
 fn restore(mut a: Args, place: &Place) -> Result<String, Fail> {
     let day = a.one("at");
-    let copy = destination(&mut a)?;
+    let copy = destination(&mut a, false)?;
     let paios_vault::Restored { code, at, .. } = bring(place, copy, day.as_deref())?;
     let signed = match code {
         Some(code) => format!("Vault code: {code}. It must be the one you wrote down."),

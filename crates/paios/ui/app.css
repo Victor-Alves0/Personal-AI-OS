@@ -1517,6 +1517,10 @@ dialog.ed textarea {
   border-radius: 12px;
   background: #202020;
 }
+.asof {
+  display: grid;
+  gap: 8px;
+}
 .pick button:hover {
   border-color: #777;
 }
@@ -2368,4 +2372,8 @@ body.question .safe {
   .safe .field {
     height: 44px;
   }
+}
+
+a.btn {
+  text-decoration: none;
 }

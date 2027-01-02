@@ -26,6 +26,8 @@ pub struct Settings {
     pub versions: String,
     /// Places that receive an encrypted copy.
     pub copies: Vec<Place>,
+    /// How often some of them are updated, when the person chose it.
+    pub every: Vec<(Place, String)>,
     /// Of the screens. Empty is the one of the browser.
     pub language: String,
     /// How long the record of a session is kept.
@@ -51,11 +53,14 @@ impl Settings {
         let get = |k: &str, default: &str| j.get(k).and_then(Json::str).unwrap_or(default).to_string();
         let copies = j.get("copies").and_then(Json::arr).unwrap_or(&[]);
         let copies = copies.iter().filter_map(|c| c.str().map(|c| Place(c.into()))).collect();
+        let every = j.get("every").and_then(Json::obj).unwrap_or(&[]);
+        let every = every.iter().filter_map(|(p, t)| Some((Place(p.clone()), t.str()?.into()))).collect();
         Ok(Settings {
             idle: get("idle", "15m"),
             max: get("max", "8h"),
             versions: get("versions", "7/4/12"),
             copies,
+            every,
             language: get("language", ""),
             sessions: get("sessions", "90d"),
             profile: get("profile", "on"),
@@ -73,11 +78,14 @@ impl Settings {
         self.aging()?;
         self.window()?;
         let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
+        let kept = self.every.iter().filter(|(p, _)| self.copies.contains(p));
+        let every = Json::Obj(kept.map(|(p, t)| (p.0.clone(), t.as_str().into())).collect());
         let j = object([
             ("idle", self.idle.as_str().into()),
             ("max", self.max.as_str().into()),
             ("versions", self.versions.as_str().into()),
             ("copies", copies),
+            ("every", every),
             ("language", self.language.as_str().into()),
             ("sessions", self.sessions.as_str().into()),
             ("profile", self.profile.as_str().into()),
@@ -86,6 +94,23 @@ impl Settings {
             ("window", self.window.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// How often a place outside this computer is updated by itself.
+    pub fn every<'a>(&'a self, place: &Place) -> &'a str {
+        self.every.iter().find(|(p, _)| p == place).map_or(place.interval(), |(_, t)| t)
+    }
+
+    pub fn set_every(&mut self, place: &Place, time: &str) -> Result<(), String> {
+        if !place.is_remote() {
+            return Err("a folder is always updated at once".into());
+        }
+        if limit(time)?.as_secs() < 600 {
+            return Err("use 10m or more, or never for only when the vault opens and closes".into());
+        }
+        self.every.retain(|(p, _)| p != place);
+        self.every.push((place.clone(), time.into()));
+        Ok(())
     }
 
     pub fn retention(&self) -> Result<Retention, String> {

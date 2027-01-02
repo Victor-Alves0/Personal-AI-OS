@@ -2,9 +2,9 @@
 
 What people notice in each version, in the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.1.0] - 2027-01-02
 
-Nothing has been released yet. This is what `main` has, and will become 0.1.0.
+The first version. The code has had no independent security review, so keep another copy of what matters.
 
 ### Added
 
@@ -22,6 +22,7 @@ Nothing has been released yet. This is what `main` has, and will become 0.1.0.
 - A small window asks for the password when an AI needs the memory and the vault is locked. `paios config window off` turns it off ([#21](https://github.com/Victor-Alves0/Personal-AI-OS/pull/21)).
 - Skills: kept once in the vault, with history, and given to each AI that the person chooses, in the terminal and on the screens. `paios skill bring` takes those already in the AIs, and `paios skill add` a folder or a git address ([#23](https://github.com/Victor-Alves0/Personal-AI-OS/pull/23)).
 - Secrets: passwords and API keys that an AI uses without reading, only in the sites that the person chose, asking first. `paios run` gives them to a command in the terminal ([#24](https://github.com/Victor-Alves0/Personal-AI-OS/pull/24)).
+- `paios copy github:NAME` creates the private repository, and the screen of the copies signs in to GitHub. `--every` says how often a cloud or a repository is updated ([#27](https://github.com/Victor-Alves0/Personal-AI-OS/pull/27)).
 - A note that nobody used for a year is erased, 30 days after a notice. Pinned and locked notes, the profile and notes with figures stay. `paios config erase off` turns it off ([#26](https://github.com/Victor-Alves0/Personal-AI-OS/pull/26)).
 - Notes can be pinned, for them never to be old, and locked, for nobody to change them. The person says when a note is old, and whether it weighs less, is left out or is like the others ([#25](https://github.com/Victor-Alves0/Personal-AI-OS/pull/25)).
 - Old notes weigh a little less in the search, which `paios config aging off` turns off. `paios similar` finds repeated notes and `paios join` joins them, keeping the originals ([#22](https://github.com/Victor-Alves0/Personal-AI-OS/pull/22)).
