@@ -7,6 +7,7 @@ use crate::model::{LOST, Opened};
 use crate::profile;
 use crate::record::{self, Live, field};
 use crate::secrets::KEPT;
+use paios_core::attached;
 use paios_core::event::{self, Event};
 use paios_core::json::{Json, object};
 use paios_core::query::{Condition, Query, plain};
@@ -284,8 +285,9 @@ impl Service {
         if let Some(ids) = replaces.as_ref().filter(|ids| ids.contains([',', ' '])) {
             return self.join(access, ids, note);
         }
-        self.store.author(access, &mut note, replaces.as_deref());
-        let plan = self.store.plan(access, Draft { note, replaces }, self.fresh()?, now());
+        let mut draft = Draft { note, replaces, files: None };
+        self.store.author(access, &mut draft);
+        let plan = self.store.plan(access, draft, self.fresh()?, now());
         match plan.map_err(|e| e.to_string())? {
             Plan::Exists(id) => Ok(format!("already saved {}", self.store.short(&id))),
             Plan::Write(e) => {
@@ -334,14 +336,15 @@ impl Service {
                 new.from.push(id);
             }
         }
+        new.files = attached::join(all.iter().map(|(_, n)| &n.files[..]).chain([&new.files[..]]));
         let notes = std::iter::once((all[0].0, new))
             .chain(all.drain(1..).map(|(id, n)| (id, Note { until: Some(n.until.map_or(now, |u| u.min(now))), ..n })));
         let mut events = Vec::new();
         for (i, (id, mut note)) in notes.enumerate() {
             // What was said of the others was said by who wrote them.
             note.origin = note.origin.filter(|_| i == 0);
-            self.store.author(access, &mut note, Some(&id.text()));
-            let draft = Draft { note, replaces: Some(id.text()) };
+            let mut draft = Draft::exact(note, Some(id.text()));
+            self.store.author(access, &mut draft);
             let Plan::Write(e) = self.store.plan(access, draft, id, now).map_err(|e| e.to_string())? else {
                 unreachable!("a replacement is always written")
             };
@@ -399,7 +402,7 @@ impl Service {
         ];
         let until = (keep != crate::settings::NEVER).then(|| now().saturating_add(keep.as_secs()));
         let note = Note { text: l.text(), space: l.space(), data, until, private: l.private, ..Note::default() };
-        let plan = self.store.plan(access, Draft { note, replaces: l.note.clone() }, self.fresh()?, now());
+        let plan = self.store.plan(access, Draft::exact(note, l.note.clone()), self.fresh()?, now());
         let Plan::Write(mut e) = plan.map_err(|e| e.to_string())? else { unreachable!("it has data") };
         let Body::Put { id, replaces, .. } = &mut e.body else { unreachable!("a draft is always a put") };
         for v in std::mem::take(&mut l.written) {
@@ -630,7 +633,7 @@ impl Service {
                 return Ok("it is already like that".into());
             }
         }
-        let plan = self.store.plan(access, Draft { note, replaces }, self.fresh()?, now());
+        let plan = self.store.plan(access, Draft::exact(note, replaces), self.fresh()?, now());
         match plan.map_err(|e| e.to_string())? {
             Plan::Exists(id) => Ok(format!("already saved {}", self.store.short(&id))),
             Plan::Write(e) => {
@@ -815,7 +818,7 @@ impl Service {
             }
             let old = j.get("id").and_then(Json::str).and_then(Id::parse);
             let at = j.get("at").and_then(Json::int).unwrap_or_else(now);
-            match self.store.plan(access, Draft { note, replaces: None }, self.fresh()?, at).map_err(fail)? {
+            match self.store.plan(access, Draft::exact(note, None), self.fresh()?, at).map_err(fail)? {
                 Plan::Exists(id) => {
                     self.imported.extend(old.map(|old| (old, id)));
                     skipped += 1;

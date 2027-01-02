@@ -1,6 +1,7 @@
 //! The facts written to the vault. Nothing is edited in place: every change is
 //! a new event.
 
+use crate::attached::{self, Attached};
 use crate::json::{Json, object};
 use crate::secret::Secret;
 use crate::skill::{self, Skill, Use};
@@ -121,6 +122,8 @@ pub struct Note {
     /// An AI made it from outside content, whatever it says in `origin`.
     /// Written down here because the notes it came from may be erased.
     pub outside: bool,
+    /// In the order in which they are shown.
+    pub files: Vec<Attached>,
 }
 
 impl Note {
@@ -351,7 +354,8 @@ fn replaced(j: &Json) -> Result<Vec<VersionId>> {
     }
 }
 
-const NOTE_FIELDS: [&str; 9] = ["text", "space", "tags", "data", "until", "private", "from", "origin", "outside"];
+const NOTE_FIELDS: [&str; 10] =
+    ["text", "space", "tags", "data", "until", "private", "from", "origin", "outside", "files"];
 
 /// Empty fields are left out.
 pub fn note_fields(n: &Note) -> Vec<(String, Json)> {
@@ -382,6 +386,9 @@ pub fn note_fields(n: &Note) -> Vec<(String, Json)> {
     if n.outside {
         put("outside", true.into());
     }
+    if !n.files.is_empty() {
+        put("files", attached::to_json(&n.files));
+    }
     f
 }
 
@@ -404,6 +411,7 @@ pub fn note_from(j: &Json) -> Result<Note> {
         from: field(j, "from", ids)?.unwrap_or_default(),
         origin: field(j, "origin", |v| v.str().and_then(Origin::parse))?,
         outside: field(j, "outside", Json::bool)?.unwrap_or(false),
+        files: field(j, "files", attached::from_json)?.unwrap_or_default(),
     })
 }
 
@@ -419,6 +427,7 @@ pub fn export(id: &Id, at: u64, by: &str, note: &Note) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attached::tests::file;
 
     #[test]
     fn ids() {
@@ -464,6 +473,7 @@ mod tests {
             from: vec![Id([3; 10])],
             origin: Some(Origin::Inferred),
             outside: true,
+            files: vec![file("договор \"1\".pdf", 7), file("猫.png", 0)],
         };
         let folder = Folder { name: "work/x".into(), icon: "bag".into(), color: "#3db4ff".into(), gone: false };
         let replaces = vec![VersionId { device: u64::MAX, seq: 3 }];
@@ -473,6 +483,7 @@ mod tests {
         for body in [
             Body::Put { id, replaces: replaces.clone(), note },
             Body::Put { id, replaces: vec![], note: Note { text: "x".into(), ..Note::default() } },
+            Body::Put { id, replaces: vec![], note: Note { files: vec![file("only.pdf", 1)], ..Note::default() } },
             Body::Forget { id, everywhere: false },
             Body::Forget { id, everywhere: true },
             Body::Folder(folder.clone()),
@@ -497,6 +508,24 @@ mod tests {
         ] {
             let e = Event { clock: 4, at: 5, by: "me".into(), body };
             assert_eq!(Event::decode(&e.encode()).unwrap(), e);
+        }
+        let note = Note { files: vec![file("a.txt", 1)], ..Note::default() };
+        let e = Event { clock: 1, at: 1, by: "x".into(), body: Body::Put { id, replaces: vec![], note } };
+        let good = e.encode();
+        assert!(good.ends_with(&format!(
+            r#""text":"","files":[{{"name":"a.txt","type":"text/plain","size":1,"object":"0000000000000001-{}","digest":"{}"}}]}}"#,
+            "01".repeat(16),
+            crate::base64::encode(&[1; 32])
+        )));
+        for (from, to) in [
+            ("a.txt", "../a"),
+            ("\"size\":1", "\"size\":-1"),
+            ("\"size\":1", "\"size\":1,\"new\":1"),
+            ("0000000000000001-", ""),
+            ("\"digest\":\"", "\"digest\":\"AAAA"),
+            ("\"type\"", "\"kind\""),
+        ] {
+            assert!(Event::decode(&good.replace(from, to)).is_err(), "{to}");
         }
         assert!(Event::decode(r#"{"clock":1,"at":1,"by":"x","forget":"7777777777777777","new":1}"#).is_err());
         assert!(

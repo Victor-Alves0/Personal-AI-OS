@@ -1,11 +1,14 @@
 //! The current state, rebuilt from the events, and the rules to change it.
 
+use crate::attached::{self, Attached};
 use crate::event::{Body, Event, Folder, Id, Mark, Note, Origin, VersionId};
-use crate::index::{self, Index};
-use crate::meaning::{Meanings, Model, Rows};
+use crate::index::{self, Index, Question};
+use crate::meaning::{self, Meanings, Model, Near, Rows};
+use crate::passages::{self, Files, Inside, Learned, Reader, Seen};
 use crate::secret::{Past, Secrets};
 use crate::skill::Skills;
 use crate::{Error, Result, invalid};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 
@@ -54,7 +57,7 @@ pub struct Doc {
     pub at: u64,
     pub by: String,
     pub note: Note,
-    live: bool,
+    pub(crate) live: bool,
 }
 
 /// A memory to be written.
@@ -63,6 +66,18 @@ pub struct Draft {
     pub note: Note,
     /// Beginning of the identifier of the memory to replace.
     pub replaces: Option<String>,
+    /// The files that it will have. Nothing leaves them as they are in what it
+    /// replaces, or as in `note` if it has any: who changes only the text must
+    /// never lose them.
+    pub files: Option<Vec<Attached>>,
+}
+
+impl Draft {
+    /// Exactly this note, and also without files if it has none.
+    pub fn exact(mut note: Note, replaces: Option<String>) -> Draft {
+        let files = Some(std::mem::take(&mut note.files));
+        Draft { note, replaces, files }
+    }
 }
 
 #[derive(Default, Clone, Debug)]
@@ -129,7 +144,14 @@ pub enum Strength {
 
 pub struct Found<'a> {
     pub doc: &'a Doc,
+    /// Of the text of the note, also when the best match is in a file.
     pub excerpt: &'a str,
+    /// The position in `note.files` of the file with the best match, if it is
+    /// not in the text of the note.
+    pub file: Option<usize>,
+    /// Where the match is in the text of that file, in bytes, for
+    /// `Store::excerpt`. Empty if it is in its name.
+    pub place: std::ops::Range<u64>,
 }
 
 /// What to do with a draft.
@@ -141,9 +163,17 @@ pub enum Plan {
     Exists(Id),
 }
 
+/// An object that live notes have.
+struct Cited {
+    size: u64,
+    digest: [u8; 32],
+    /// Each version, and the position of the file in it.
+    docs: Vec<(u32, u32)>,
+}
+
 #[derive(Default)]
 pub struct Store {
-    docs: Vec<Doc>,
+    pub(crate) docs: Vec<Doc>,
     /// Current versions of each memory. More than one is a conflict between
     /// devices, and both are kept until someone decides.
     heads: BTreeMap<Id, Vec<u32>>,
@@ -160,7 +190,13 @@ pub struct Store {
     same: HashMap<u64, Vec<u32>>,
     hasher: RandomState,
     pub(crate) clock: u64,
-    index: Index,
+    pub(crate) index: Index,
+    /// What is inside the files of the notes, and their names.
+    files: Files,
+    /// The notes that have each object now.
+    cited: HashMap<Box<str>, Cited>,
+    /// The notes that ever had each object, except the forgotten ones.
+    cited_by: HashMap<Box<str>, Vec<Id>>,
     /// Only when the person turned it on.
     meaning: Option<Meanings>,
     /// Apart from the notes, and never found among them.
@@ -219,6 +255,8 @@ impl Store {
                 self.index.remove(i as u32);
             }
         }
+        let all = self.docs.iter().zip(0..).filter(|(d, _)| d.live);
+        self.files.name(None, all.map(|(d, i)| (i, &d.note.files[..])));
     }
 
     /// Applies one event that is already safe on disk.
@@ -228,9 +266,15 @@ impl Store {
         if let Some(d) = self.docs.get(before) {
             self.index.add(indexed(d));
             if self.meaning.as_mut().is_some_and(|m| d.live && !m.add(before as u32, &d.note.text)) {
-                self.meaning = None;
+                self.unlearn();
+            }
+            let model = self.meaning.as_ref().map(Meanings::model);
+            let d = &self.docs[before];
+            if d.live && !self.files.name(model, [(before as u32, &d.note.files[..])].into_iter()) {
+                self.unlearn();
             }
         }
+        self.files.unname(&gone);
         for d in gone {
             self.index.remove(d);
             if let Some(m) = &mut self.meaning {
@@ -248,12 +292,92 @@ impl Store {
         if let Some(m) = &mut self.meaning {
             m.read_from(rows);
         }
+        // The names again, now with their meaning. Who has the texts of the
+        // files gives them again: see `unread_files`.
+        self.files.unlearn();
+        if let Some(m) = &self.meaning {
+            let named: Vec<u32> = (0..self.docs.len() as u32).filter(|d| self.has_names(*d)).collect();
+            self.files.unname(&named);
+            let all = named.iter().map(|d| (*d, &self.docs[*d as usize].note.files[..]));
+            if !self.files.name(Some(m.model()), all) {
+                self.unlearn();
+            }
+        }
         self.finds_meaning()
+    }
+
+    fn has_names(&self, doc: u32) -> bool {
+        let d = &self.docs[doc as usize];
+        d.live && !d.note.files.is_empty()
     }
 
     /// Back to only words.
     pub fn unlearn(&mut self) {
         self.meaning = None;
+        self.files.unlearn();
+    }
+
+    /// Reads the text of a file, to learn it with `keep_file`. It is the slow
+    /// part, and needs nothing more from here: other requests may be answered
+    /// meanwhile, and several files may be read at once.
+    pub fn reader(&self) -> Reader {
+        Reader::new(self.meaning.as_ref().map(Meanings::model))
+    }
+
+    /// From now on the notes with this object are also found by what was read.
+    /// The note may come before or after.
+    pub fn keep_file(&mut self, object: &str, learned: Learned) {
+        let lost = learned.lost;
+        self.files.learn(object, learned);
+        if self.meaning.is_none() || lost {
+            self.unlearn();
+        }
+    }
+
+    /// Reads and learns the whole text of an object, in one step.
+    pub fn learn_file(&mut self, object: &str, text: &str) {
+        let mut reader = self.reader();
+        reader.push(text);
+        self.keep_file(object, reader.finish());
+    }
+
+    /// Stops finding what is inside this object.
+    pub fn forget_file(&mut self, object: &str) {
+        self.files.forget(object);
+    }
+
+    /// The objects of the notes whose text was not given yet, or was given
+    /// before the search by meaning was turned on. One without any text stays
+    /// here until an empty one is given.
+    pub fn unread_files(&self) -> impl Iterator<Item = &str> {
+        let meaning = self.finds_meaning();
+        let unread = move |o: &&str| self.files.knows(o).is_none_or(|learned| meaning && !learned);
+        self.cited.keys().map(|o| &**o).filter(unread)
+    }
+
+    /// How many bytes of memory the search inside files takes.
+    pub fn files_memory(&self) -> usize {
+        self.files.memory()
+    }
+
+    /// An object of this device that a note has now, with this same content.
+    pub fn object_with(&self, device: u64, size: u64, digest: &[u8; 32]) -> Option<&str> {
+        let same =
+            |(o, c): &(&Box<str>, &Cited)| c.size == size && c.digest == *digest && attached::device(o) == Some(device);
+        self.cited.iter().filter(same).map(|(o, _)| &**o).min()
+    }
+
+    /// The notes that have this object, or had it in an earlier version. Not
+    /// those that were forgotten.
+    pub fn cited_by(&self, object: &str) -> &[Id] {
+        self.cited_by.get(object).map_or(&[], |v| v)
+    }
+
+    /// Whether this note, or a new one, may have this object as it is. If not,
+    /// it takes a copy that belongs to this device: the device that wrote the
+    /// object does not know that someone else needs it.
+    pub fn may_cite(&self, note: Option<&Id>, device: u64, object: &str) -> bool {
+        attached::device(object) == Some(device) || note.is_some_and(|id| self.cited_by(object).contains(id))
     }
 
     /// No longer true if the table stops being readable.
@@ -267,6 +391,16 @@ impl Store {
         if let Body::Put { id, .. } = &event.body {
             *self.versions.entry(*id).or_default() += 1;
         }
+        if let Body::Put { id, note, .. } = &event.body
+            && !self.forgotten.contains(id)
+        {
+            for f in &note.files {
+                let notes = self.cited_by.entry(f.object.as_str().into()).or_default();
+                if !notes.contains(id) {
+                    notes.push(*id);
+                }
+            }
+        }
         let gone: Vec<u32> = match event.body {
             Body::Forget { id, everywhere } => {
                 self.forgotten.insert(id);
@@ -275,6 +409,10 @@ impl Store {
                 }
                 self.skills.forget(&id);
                 self.secrets.forget(&id);
+                self.cited_by.retain(|_, notes| {
+                    notes.retain(|n| *n != id);
+                    !notes.is_empty()
+                });
                 self.heads.remove(&id).unwrap_or_default()
             }
             Body::Folder(f) => {
@@ -331,6 +469,10 @@ impl Store {
                 let doc = self.docs.len() as u32;
                 heads.push(doc);
                 self.same.entry(self.hasher.hash_one(&note.text)).or_default().push(doc);
+                for (f, i) in note.files.iter().zip(0..) {
+                    let new = || Cited { size: f.size, digest: f.digest, docs: Vec::new() };
+                    self.cited.entry(f.object.as_str().into()).or_insert_with(new).docs.push((doc, i));
+                }
                 self.docs.push(Doc { id, version, at: event.at, by: event.by, note, live: true });
                 gone
             }
@@ -339,6 +481,14 @@ impl Store {
             let d = &mut self.docs[*doc as usize];
             d.live = false;
             let note = std::mem::take(&mut d.note);
+            for f in &note.files {
+                if let Some(c) = self.cited.get_mut(f.object.as_str()) {
+                    c.docs.retain(|(d, _)| d != doc);
+                    if c.docs.is_empty() {
+                        self.cited.remove(f.object.as_str());
+                    }
+                }
+            }
             let key = self.hasher.hash_one(&note.text);
             if let Some(list) = self.same.get_mut(&key) {
                 list.retain(|x| x != doc);
@@ -369,11 +519,19 @@ impl Store {
         if !access.space(&note.space) {
             return Err(Error::Denied("space out of reach"));
         }
-        if note.text.trim().is_empty() && note.data.is_empty() {
+        let old = draft.replaces.map(|prefix| self.resolve(access, &prefix)).transpose()?;
+        if let Some(files) = draft.files {
+            note.files = files;
+        } else if let Some(id) = old.filter(|_| note.files.is_empty()) {
+            // In a conflict, those of both.
+            note.files = attached::join(self.heads[&id].iter().map(|d| &self.docs[*d as usize].note.files[..]));
+        }
+        attached::settle(&mut note.files)?;
+        if note.text.trim().is_empty() && note.data.is_empty() && note.files.is_empty() {
             return invalid("nothing to remember");
         }
         if note.text.len() > MAX_TEXT {
-            return invalid(format!("text over {} KB, split it", MAX_TEXT / 1024));
+            return invalid(format!("text over {} KB, attach it as a file", MAX_TEXT / 1024));
         }
         if note.tags.len() > 32 || note.data.len() > 64 || note.from.len() > 32 {
             return invalid("too many tags, data fields or origins");
@@ -382,10 +540,10 @@ impl Store {
         if !names.into_iter().all(|s| is_name(s)) || note.tags.iter().any(|t| t.is_empty()) {
             return invalid("spaces, tags and field names take 1 to 64 characters");
         }
-        let old = draft.replaces.map(|prefix| self.resolve(access, &prefix)).transpose()?;
         // What an AI makes from outside content is still from outside.
         if !access.is_owner() {
             note.outside |= old.iter().chain(&note.from).any(|id| self.came_from_outside(access, id));
+            note.outside |= note.files.iter().any(|f| self.is_file_outside(access, &f.object));
         }
         note.outside &= !note.origin.is_some_and(Origin::is_outside);
         let (id, replaces) = match old {
@@ -486,10 +644,11 @@ impl Store {
     /// The same note, if saving this one again would tell nothing new.
     fn twin(&self, access: &Access, note: &Note) -> Option<Id> {
         let list = self.same.get(&self.hasher.hash_one(&note.text))?;
-        let plain = |n: &Note| Note { origin: None, outside: false, ..n.clone() };
+        let plain = |n: &Note| Note { origin: None, outside: false, files: Vec::new(), ..n.clone() };
         let new = plain(note);
         let same = |d: &&Doc| {
-            plain(&d.note) == new
+            attached::same(&d.note.files, &note.files)
+                && plain(&d.note) == new
                 && match (d.note.is_outside(), note.is_outside()) {
                     // The person may state what came from outside, and an AI
                     // may not make it look stated.
@@ -507,19 +666,41 @@ impl Store {
         heads.clone().all(|n| access.sees(n)) && heads.any(Note::is_outside)
     }
 
+    /// Whether a note that the client sees has this object and came from outside.
+    fn is_file_outside(&self, access: &Access, object: &str) -> bool {
+        let docs = self.cited.get(object).into_iter().flat_map(|c| &c.docs).map(|(d, _)| &self.docs[*d as usize]);
+        docs.into_iter().any(|d| access.sees(&d.note) && d.note.is_outside())
+    }
+
     /// Prepares the origin of a note that was just written or edited. What
     /// the person writes is theirs, and ends the trail. Moving or tagging a
-    /// note does not change where its content came from.
-    pub fn author(&self, access: &Access, note: &mut Note, replaces: Option<&str>) {
+    /// note does not change where its content came from, nor does adding or
+    /// taking away files. And new words do not make theirs the files that stay.
+    pub fn author(&self, access: &Access, draft: &mut Draft) {
+        let note = &mut draft.note;
         note.outside = false;
         if !access.is_owner() {
             return;
         }
         if note.origin.is_none()
-            && let Some(Ok(docs)) = replaces.map(|prefix| self.read(access, prefix))
-            && let Some(d) = docs.iter().find(|d| d.note.text.trim() == note.text.trim() && d.note.data == note.data)
+            && let Some(Ok(docs)) = draft.replaces.as_ref().map(|prefix| self.read(access, prefix))
         {
-            (note.origin, note.outside) = (d.note.origin, d.note.outside);
+            let files = draft.files.as_ref().or(Some(&note.files).filter(|f| !f.is_empty()));
+            let keeps = |d: &Doc| {
+                files.map_or(!d.note.files.is_empty(), |new| {
+                    new.iter().any(|f| d.note.files.iter().any(|old| old.same_content(f)))
+                })
+            };
+            // With neither words nor figures, the files are all that it says.
+            let same = |d: &&&Doc| {
+                let empty = note.text.trim().is_empty() && note.data.is_empty();
+                d.note.text.trim() == note.text.trim() && d.note.data == note.data && (!empty || keeps(d))
+            };
+            if let Some(d) = docs.iter().find(same) {
+                (note.origin, note.outside) = (d.note.origin, d.note.outside);
+            } else {
+                note.outside = docs.iter().any(|d| d.note.is_outside() && keeps(d));
+            }
         }
         // Their name on it says so already.
         note.origin = note.origin.filter(|o| *o != Origin::Person);
@@ -604,26 +785,37 @@ impl Store {
             }
         };
         let noise = NOISE * (self.heads.len() as f32 / FEW).min(1.0).powi(2);
-        if let Some(m) = &self.meaning {
-            if let Some(near) = m.near(words, docs.len(), weight) {
-                m.weigh(&mut question, words);
-                let mut hits = near.join(self.index.every(&question, weight));
-                hits.retain(|h| near.is_near(h.doc) || h.coverage >= noise);
-                let hits = index::best(hits, limit);
-                let strong = hits.iter().any(|h| near.is_very_near(h.doc) || h.coverage >= WEAK);
-                let show = |h: &index::Hit| {
-                    let doc = &docs[h.doc as usize];
-                    let text = &doc.note.text;
-                    // When the words say little, the part closest in meaning.
-                    let close = (h.coverage < WEAK && near.is_near(h.doc))
-                        .then(|| m.excerpt(&near, h.doc, text, excerpt))
-                        .flatten();
-                    Found { doc, excerpt: close.unwrap_or_else(|| self.index.excerpt(&question, text, excerpt)) }
-                };
-                let found = hits.iter().map(show).collect();
-                return (if strong { Strength::Strong } else { Strength::Weak }, found);
-            }
+        let citing = |o: &str| self.cited.get(o).map_or(&[][..], |c| &c.docs);
+        let seen = self.files.seen(citing, |d| weight(d).is_some());
+        let near = self.meaning.as_ref().map(|m| m.near(words, docs.len(), weight));
+        if let Some(None) = near {
             self.meaning = None;
+            self.files.unlearn();
+        }
+        if let (Some(m), Some(near)) = (&self.meaning, near.flatten()) {
+            m.weigh(&mut question, words);
+            if let Some(seen) = seen {
+                return self.search_files(&question, Some(near), seen, (limit, excerpt, noise), weight);
+            }
+            let mut hits = near.join(self.index.every(&question, weight));
+            hits.retain(|h| near.is_near(h.doc) || h.coverage >= noise);
+            let hits = index::best(hits, limit);
+            let strong = hits.iter().any(|h| near.is_very_near(h.doc) || h.coverage >= WEAK);
+            let show = |h: &index::Hit| {
+                let doc = &docs[h.doc as usize];
+                let text = &doc.note.text;
+                // When the words say little, the part closest in meaning.
+                let close = (h.coverage < WEAK && near.is_near(h.doc))
+                    .then(|| m.excerpt(&near, h.doc, text, excerpt))
+                    .flatten();
+                let excerpt = close.unwrap_or_else(|| self.index.excerpt(&question, text, excerpt));
+                Found { doc, excerpt, file: None, place: 0..0 }
+            };
+            let found = hits.iter().map(show).collect();
+            return (if strong { Strength::Strong } else { Strength::Weak }, found);
+        }
+        if let Some(seen) = seen {
+            return self.search_files(&question, None, seen, (limit, excerpt, noise), weight);
         }
         let hits = self.index.search(&question, limit, weight);
         let strong = hits.first().is_some_and(|h| h.coverage >= WEAK);
@@ -632,10 +824,99 @@ impl Store {
             .filter(|h| h.coverage >= noise)
             .map(|h| {
                 let doc = &self.docs[h.doc as usize];
-                Found { doc, excerpt: self.index.excerpt(&question, &doc.note.text, excerpt) }
+                let excerpt = self.index.excerpt(&question, &doc.note.text, excerpt);
+                Found { doc, excerpt, file: None, place: 0..0 }
             })
             .collect();
         (if strong { Strength::Strong } else { Strength::Weak }, found)
+    }
+
+    /// The same search when some of the notes have files. Each note shows the
+    /// best that it has: its text, a file, or the name of one. Its text is
+    /// worth what it would be without any file.
+    fn search_files(
+        &self,
+        question: &Question,
+        mut near: Option<Near>,
+        seen: Seen,
+        (limit, excerpt, noise): (usize, usize, f32),
+        weight: impl Fn(u32) -> Option<f32>,
+    ) -> (Strength, Vec<Found<'_>>) {
+        let weights: Vec<Option<f32>> = (0..self.docs.len() as u32).map(weight).collect();
+        let hits = self.index.every(question, |d| weights[d as usize].map(|_| 1.0));
+        let own: HashMap<u32, (f32, u64)> = hits.iter().map(|h| (h.doc, (h.score, h.words))).collect();
+        let answers = self.files.ask(question, &self.index, seen, near.as_mut());
+
+        let text = |doc, score, coverage, close| (None, Inside { doc, file: 0, place: 0..0, score, coverage, close });
+        let mut all: Vec<(Option<usize>, Inside)> = Vec::new();
+        if let Some(near) = &near {
+            let only_close = (0..self.docs.len() as u32).filter(|d| !own.contains_key(d));
+            all.extend(only_close.filter_map(|d| Some(text(d, 0.0, 0.0, near.close(d)?))));
+        }
+        let close = |d| near.as_ref().and_then(|n| n.close(d)).unwrap_or(0.0);
+        all.extend(hits.iter().map(|h| text(h.doc, h.score, h.coverage, close(h.doc))));
+        answers.each(&self.files, |d| own.get(&d).copied(), |i| all.push((Some(i.file as usize), i)));
+
+        let weight = |i: &Inside| weights[i.doc as usize].unwrap_or(0.0);
+        let most = all.iter().map(|(_, i)| i.score * weight(i)).fold(0.0, f32::max);
+        let covered = all.iter().map(|(_, i)| i.coverage).fold(0.0, f32::max);
+        let share = near.as_ref().map_or(1.0, |n| n.share(most, covered));
+        // With files there are more words to tell what matters in a question.
+        let more = NOISE * ((self.heads.len() as f32 + answers.notes) / FEW).min(1.0).powi(2);
+        let tells = |close: f32| near.as_ref().map_or((false, false), |n| n.tells(close));
+
+        let mut best: HashMap<u32, (Option<usize>, Inside)> = HashMap::new();
+        for (file, mut i) in all {
+            if i.coverage < if file.is_some() { more } else { noise } && !tells(i.close).0 {
+                continue;
+            }
+            i.score *= weight(&i);
+            if near.is_some() {
+                i.score = meaning::joined(share, i.score, i.coverage, i.close, weight(&i));
+            }
+            match best.entry(i.doc) {
+                Entry::Vacant(e) => drop(e.insert((file, i))),
+                Entry::Occupied(mut e) => {
+                    let coverage = i.coverage.max(e.get().1.coverage);
+                    if i.score > e.get().1.score {
+                        e.insert((file, i));
+                    }
+                    e.get_mut().1.coverage = coverage;
+                }
+            }
+        }
+        let mut best: Vec<_> = best.into_values().collect();
+        best.sort_by(|(_, a), (_, b)| b.score.total_cmp(&a.score).then(b.doc.cmp(&a.doc)));
+        best.truncate(limit);
+
+        let good = |(_, i): &(Option<usize>, Inside)| i.coverage >= WEAK || tells(i.close).1;
+        let strong = if near.is_some() { best.iter().any(good) } else { best.first().is_some_and(good) };
+        let show = |(file, i): (Option<usize>, Inside)| {
+            let doc = &self.docs[i.doc as usize];
+            let text = &doc.note.text;
+            let close = self.meaning.as_ref().zip(near.as_ref());
+            let close = close.filter(|(_, n)| file.is_none() && i.coverage < WEAK && n.is_near(i.doc));
+            let close = close.and_then(|(m, n)| m.excerpt(n, i.doc, text, excerpt));
+            let excerpt = close.unwrap_or_else(|| self.index.excerpt(question, text, excerpt));
+            Found { doc, excerpt, file, place: i.place }
+        };
+        (if strong { Strength::Strong } else { Strength::Weak }, best.into_iter().map(show).collect())
+    }
+
+    /// The stretch of a text of up to `max` bytes that best answers, for what
+    /// was found in a file. `text` is what `Found::place` says, or a little
+    /// more: with the whole of a long file it would take long.
+    pub fn excerpt<'t>(&mut self, question: &str, text: &'t str, max: usize) -> &'t str {
+        if text.len() <= max {
+            return text.trim();
+        }
+        let mut asked = self.index.question(question);
+        if let Some(m) = &self.meaning {
+            m.weigh(&mut asked, question);
+        }
+        let (piece, found) = passages::excerpt(&asked, text, max);
+        let close = self.meaning.as_ref().filter(|_| found < WEAK && text.len() <= MAX_TEXT);
+        close.and_then(|m| m.closest(question, text, max)).unwrap_or(piece)
     }
 
     /// Everything the client may see, from the oldest to the newest.
@@ -645,11 +926,12 @@ impl Store {
 
     /// Groups of notes that say almost the same, each from the newest to the
     /// oldest, and only among those the client may see. Figures may repeat for
-    /// good reason, so notes with data are left out.
+    /// good reason, and files say what the text does not, so notes with data or
+    /// files are left out.
     pub fn similar<'a>(&'a self, access: &'a Access, filter: &'a Filter, now: u64) -> Vec<Vec<&'a Doc>> {
         let mut docs: Vec<&Doc> = self
             .list(access, filter)
-            .filter(|d| d.note.data.is_empty() && d.note.until.is_none_or(|u| u > now))
+            .filter(|d| d.note.data.is_empty() && d.note.files.is_empty() && d.note.until.is_none_or(|u| u > now))
             .filter(|d| self.heads[&d.id].len() == 1)
             .collect();
         docs.reverse();
@@ -712,7 +994,7 @@ mod tests {
             v
         }
         fn put(&mut self, a: &Access, note: Note, replaces: Option<&str>) -> Result<Id> {
-            let draft = Draft { note, replaces: replaces.map(Into::into) };
+            let draft = Draft { note, replaces: replaces.map(Into::into), files: None };
             let fresh = Id([(self.seq * 37 % 251) as u8 + 1, self.seq as u8, 3, 4, 5, 6, 7, 8, 9, 10]);
             match self.store.plan(a, draft, fresh, 100 + self.seq)? {
                 Plan::Exists(id) => Ok(id),
@@ -820,9 +1102,10 @@ mod tests {
     fn what_the_person_does_to_a_note_from_outside() {
         let (mut b, me, a) = (Bench::new(), Access::owner(), ai("a"));
         let id = b.put(&a, Note { origin: Some(Origin::Web), ..note("буря завтра") }, None).unwrap();
-        let after = |b: &Bench, mut n: Note| {
-            b.store.author(&me, &mut n, Some(&id.text()));
-            n
+        let after = |b: &Bench, n: Note| {
+            let mut draft = Draft { note: n, replaces: Some(id.text()), files: None };
+            b.store.author(&me, &mut draft);
+            draft.note
         };
         // Moved, it came from where it came.
         assert!(after(&b, Note { space: "x".into(), ..note("буря завтра") }).is_outside());
@@ -952,7 +1235,7 @@ mod tests {
             let both: Vec<_> = s.read(&me, &id.text()).unwrap().iter().map(|d| d.note.text.clone()).collect();
             assert_eq!(both, ["from one", "from two"]);
             assert_eq!(s.conflicts(), 1);
-            let draft = Draft { note: note("agreed"), replaces: Some(id.text()) };
+            let draft = Draft { note: note("agreed"), replaces: Some(id.text()), files: None };
             let Ok(Plan::Write(e)) = s.plan(&me, draft, Id([1; 10]), 5) else { panic!() };
             s.apply(v(1, 3), e);
             assert_eq!(s.conflicts(), 0);

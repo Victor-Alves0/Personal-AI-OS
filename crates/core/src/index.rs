@@ -7,11 +7,11 @@
 use crate::text::terms;
 use std::collections::HashMap;
 
-const K1: f32 = 1.2;
-const B: f32 = 0.75;
+pub(crate) const K1: f32 = 1.2;
+pub(crate) const B: f32 = 0.75;
 /// Share of trigrams two words must have in common to count as similar.
-const SIMILAR: f32 = 0.5;
-const MAX_SIMILAR: usize = 8;
+pub(crate) const SIMILAR: f32 = 0.5;
+pub(crate) const MAX_SIMILAR: usize = 8;
 
 /// Documents and how often the term appears, in increasing order, packed.
 #[derive(Default)]
@@ -55,7 +55,7 @@ impl Postings {
     }
 }
 
-fn write_varint(out: &mut Vec<u8>, mut n: u64) {
+pub(crate) fn write_varint(out: &mut Vec<u8>, mut n: u64) {
     while n >= 0x80 {
         out.push(n as u8 | 0x80);
         n >>= 7;
@@ -63,7 +63,7 @@ fn write_varint(out: &mut Vec<u8>, mut n: u64) {
     out.push(n as u8);
 }
 
-fn read_varint(bytes: &[u8], i: &mut usize) -> u64 {
+pub(crate) fn read_varint(bytes: &[u8], i: &mut usize) -> u64 {
     let (mut n, mut shift) = (0, 0);
     loop {
         let b = bytes[*i];
@@ -96,6 +96,8 @@ pub struct Hit {
     pub score: f32,
     /// From 0 to 1: how much of the question, weighted by rarity, was found.
     pub coverage: f32,
+    /// Which words of the question, one bit for each.
+    pub words: u64,
 }
 
 /// The first `limit` by score. Ties go to the newest.
@@ -110,7 +112,7 @@ pub fn best(mut hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
 }
 
 /// A question already compared with the vocabulary.
-pub struct Question(Vec<Wanted>);
+pub struct Question(pub(crate) Vec<Wanted>);
 
 impl Question {
     /// Multiplies what each word is worth by something else that tells it,
@@ -124,16 +126,17 @@ impl Question {
 }
 
 /// A word to look for, with the variants found in the vocabulary.
-struct Wanted {
+pub(crate) struct Wanted {
+    pub word: String,
     /// Rarity of the word. Rare words say more.
-    idf: f32,
+    pub idf: f32,
     /// How much of the question it is, for the coverage.
-    share: f32,
+    pub share: f32,
     /// What multiplies its score.
-    gain: f32,
+    pub gain: f32,
     /// Where it is in the question.
-    place: std::ops::Range<usize>,
-    variants: Vec<(u32, f32)>,
+    pub place: std::ops::Range<usize>,
+    pub variants: Vec<(u32, f32)>,
 }
 
 impl Index {
@@ -243,7 +246,7 @@ impl Index {
             };
             let mut variants: Vec<_> = exact.map(|id| (id, 1.0)).into_iter().collect();
             variants.extend(self.similar(t, exact, &mut shared));
-            Wanted { idf, share: idf, gain: 1.0, place: place.clone(), variants }
+            Wanted { word: t.clone(), idf, share: idf, gain: 1.0, place: place.clone(), variants }
         });
         Question(wanted.collect())
     }
@@ -293,6 +296,19 @@ impl Index {
         close
     }
 
+    /// How many terms a document has.
+    pub(crate) fn average(&self) -> f32 {
+        (self.total as f32 / self.live.max(1) as f32).max(1.0)
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.lengths.len()
+    }
+    /// A word, and in how many documents it is.
+    pub(crate) fn word(&self, id: u32) -> (&str, u32) {
+        let (word, postings) = &self.words[id as usize];
+        (word, postings.count)
+    }
+
     /// The best documents. `weight` multiplies the score of each one, or
     /// leaves it out.
     pub fn search(&self, question: &Question, limit: usize, weight: impl Fn(u32) -> Option<f32>) -> Vec<Hit> {
@@ -302,11 +318,12 @@ impl Index {
     /// Every document with something of the question, in no order.
     pub fn every(&self, question: &Question, weight: impl Fn(u32) -> Option<f32>) -> Vec<Hit> {
         let whole: f32 = question.0.iter().map(|w| w.share).sum();
-        let average = (self.total as f32 / self.live.max(1) as f32).max(1.0);
+        let average = self.average();
         #[derive(Clone, Copy, Default)]
         struct Score {
             score: f32,
             cover: f32,
+            words: u64,
             /// The word being counted, and the best its variants did.
             word: u32,
             best_score: f32,
@@ -331,6 +348,7 @@ impl Index {
                             touched.push(doc);
                         }
                         (s.word, s.best_score, s.best_cover) = (number, 0.0, 0.0);
+                        s.words |= 1 << (number - 1);
                     }
                     // Of the variants of a word, only the best one counts.
                     if score > s.best_score {
@@ -349,7 +367,7 @@ impl Index {
             .filter_map(|doc| {
                 let s = &scores[doc as usize];
                 let coverage = if whole > 0.0 { s.cover / whole } else { 0.0 };
-                weight(doc).map(|w| Hit { doc, score: s.score * w, coverage })
+                weight(doc).map(|w| Hit { doc, score: s.score * w, coverage, words: s.words })
             })
             .collect()
     }
@@ -372,39 +390,7 @@ impl Index {
                 places.push((a, b, *w, *i));
             }
         });
-        let (mut best, mut from, mut to) = (0.0, 0, 0);
-        for i in 0..places.len() {
-            let mut seen = 0u64;
-            let (mut sum, mut end) = (0.0, places[i].1);
-            for (_, b, w, t) in &places[i..] {
-                if b - places[i].0 > max {
-                    break;
-                }
-                if seen & 1 << t == 0 {
-                    seen |= 1 << t;
-                    sum += w;
-                    end = *b;
-                }
-            }
-            if sum > best {
-                (best, from, to) = (sum, places[i].0, end);
-            }
-        }
-        // Spend what is left on context, a little more after than before.
-        let spare = max.saturating_sub(to - from);
-        let mut start = text.floor_char_boundary(from.saturating_sub(spare / 3));
-        if start > 0 {
-            // Begin at a word, when there is one before the match.
-            start += text[start..from].find(char::is_whitespace).map_or(0, |i| i + 1);
-            start = text.ceil_char_boundary(start);
-        }
-        let mut piece = crate::text::cut(&text[start..], max);
-        if start + piece.len() < text.len()
-            && let Some(i) = piece.rfind(char::is_whitespace).filter(|i| start + i >= to)
-        {
-            piece = &piece[..i];
-        }
-        piece.trim()
+        window(text, &places, max, false)
     }
 
     pub fn words(&self) -> usize {
@@ -412,9 +398,49 @@ impl Index {
     }
 }
 
+/// The stretch of `text` of up to `max` bytes with the best of these words.
+/// Each has start, end, weight and which word of the question it answers.
+/// Between two as good, the first one, or the shortest with `tight`.
+pub(crate) fn window<'a>(text: &'a str, places: &[(usize, usize, f32, usize)], max: usize, tight: bool) -> &'a str {
+    let (mut best, mut from, mut to) = (0.0, 0, 0);
+    for i in 0..places.len() {
+        let mut seen = 0u64;
+        let (mut sum, mut end) = (0.0, places[i].1);
+        for (_, b, w, t) in &places[i..] {
+            if b - places[i].0 > max {
+                break;
+            }
+            if seen & 1 << t == 0 {
+                seen |= 1 << t;
+                sum += w;
+                end = *b;
+            }
+        }
+        let shorter = tight && sum >= best * 0.999 && end - places[i].0 < to - from;
+        if sum > best || shorter {
+            (best, from, to) = (sum, places[i].0, end);
+        }
+    }
+    // Spend what is left on context, a little more after than before.
+    let spare = max.saturating_sub(to - from);
+    let mut start = text.floor_char_boundary(from.saturating_sub(spare / 3));
+    if start > 0 {
+        // Begin at a word, when there is one before the match.
+        start += text[start..from].find(char::is_whitespace).map_or(0, |i| i + 1);
+        start = text.ceil_char_boundary(start);
+    }
+    let mut piece = crate::text::cut(&text[start..], max);
+    if start + piece.len() < text.len()
+        && let Some(i) = piece.rfind(char::is_whitespace).filter(|i| start + i >= to)
+    {
+        piece = &piece[..i];
+    }
+    piece.trim()
+}
+
 /// Short words, numbers and character pairs have no useful neighbours: 2026 is
 /// not "almost" 2027.
-fn has_variants(word: &str) -> bool {
+pub(crate) fn has_variants(word: &str) -> bool {
     word.chars().count() >= 4 && !word.bytes().any(|b| b.is_ascii_digit())
 }
 

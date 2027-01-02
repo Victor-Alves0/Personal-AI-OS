@@ -4,11 +4,13 @@
 //! keeps the rules testable and lets other programs embed them.
 #![forbid(unsafe_code)]
 
+pub mod attached;
 pub mod base64;
 pub mod event;
 pub mod index;
 pub mod json;
 pub mod meaning;
+pub mod passages;
 pub mod query;
 pub mod secret;
 pub mod similar;
@@ -17,6 +19,7 @@ pub mod store;
 pub mod text;
 pub mod time;
 
+pub use attached::Attached;
 pub use event::{Body, Event, Folder, Id, Mark, Note, Origin, Used, VersionId};
 pub use secret::Secret;
 pub use skill::{Skill, Use};

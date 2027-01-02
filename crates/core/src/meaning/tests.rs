@@ -13,7 +13,7 @@ const SUBJECTS: [&[&str]; 4] = [
     &["the", "is", "on", "o", "на", "は", "की"],
 ];
 
-fn model(broken: bool) -> Model {
+pub(crate) fn model(broken: bool) -> Model {
     let mut pieces: Vec<(String, usize, i8)> = vec![("[UNK]".into(), 0, 0)];
     for (i, words) in SUBJECTS.iter().enumerate() {
         pieces.extend(words.iter().map(|w| (w.to_string(), i, if i == 3 { 6 } else { 100 })));
@@ -51,8 +51,15 @@ impl Rows for Broken {
     }
 }
 
-fn whole() -> Box<dyn Rows> {
-    model(false).rows
+struct Shared(std::sync::Arc<dyn Rows>);
+impl Rows for Shared {
+    fn read(&self, n: u32, row: &mut [i8; DIM]) -> bool {
+        self.0.read(n, row)
+    }
+}
+
+pub(crate) fn whole() -> Box<dyn Rows> {
+    Box::new(Shared(model(false).rows))
 }
 
 /// What the vocabulary sees, by the text of each piece in the original.
