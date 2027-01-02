@@ -3,7 +3,7 @@
 //! chose. It hands a value over in two cases: to the person, with the
 //! password, and to a command in the terminal, if the person lets it.
 
-mod send;
+pub mod send;
 mod talk;
 
 pub use talk::{command, list, run};

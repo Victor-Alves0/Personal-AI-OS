@@ -455,6 +455,7 @@ impl Ui {
                 s.save(&dir)?;
                 done()
             }
+            "meaning" => Ok(crate::model::turn(place, r.get("on").and_then(Json::bool) == Some(true))?.into()),
             "skill-find" | "skill-read" | "skill-add" => Ok(skills::page(place, &mut guard(&self.shelf), r)?),
             "ai" => self.ai(r),
             "disconnect" => Ok(connect::remove(text(r, "name")?, place)?.into()),
@@ -532,6 +533,7 @@ impl Ui {
             ("aging", s.aging.into()),
             ("old", s.old.into()),
             ("window", s.window.into()),
+            ("meaning", s.meaning.into()),
             ("language", s.language.into()),
             ("ais", Json::Arr(ais.collect())),
             ("copies", texts(&copies)),

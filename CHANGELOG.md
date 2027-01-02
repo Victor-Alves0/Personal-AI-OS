@@ -7,6 +7,7 @@ What people notice in each version, in the format of [Keep a Changelog](https://
 ### Added
 
 - The origin of each note: an AI says whether the person said it, or it was seen in files, concluded, or read on the web. What came from outside is marked `[outside]` in the search, in the lists and in the profile, and stays marked when an AI edits it, joins it or makes another note from it. `--origin` says it in `paios remember`, and filters `search` and `query`. It is what the AI says, not proof.
+- Search by meaning, optional and off by default: finds notes that say the same in other words or in another language. `paios config meaning on`, or the switch in Settings, downloads a public model of 76 MB, and everything is calculated on this computer. `off` erases it.
 
 ### Changed
 

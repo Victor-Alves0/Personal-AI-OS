@@ -3,6 +3,7 @@
 //! Answers are plain text, as short as they can be and still be useful: an AI
 //! pays for every token it reads.
 
+use crate::model::{LOST, Opened};
 use crate::profile;
 use crate::record::{self, Live, field};
 use crate::secrets::KEPT;
@@ -52,6 +53,8 @@ pub struct Service {
     pub aging: Aging,
     /// Since when the person has been told that each note will be erased.
     told: HashMap<Id, u64>,
+    /// Whether the search should also go by meaning.
+    meaning: bool,
     /// What the current request handed over.
     seen: Vec<Id>,
 }
@@ -114,6 +117,7 @@ impl Service {
             aging: Aging::Nothing,
             seen: Vec::new(),
             told: HashMap::new(),
+            meaning: false,
         };
         s.erase_forgotten();
         Ok(s)
@@ -901,6 +905,24 @@ impl Service {
         let e = self.store.plan_folder(access, f, now()).map_err(|e| e.to_string())?;
         self.write(vec![e])?;
         Ok("saved".into())
+    }
+
+    /// The search also goes by meaning, or nothing for only by words.
+    pub fn learn(&mut self, model: Option<Opened>) -> Result<(), String> {
+        self.meaning = false;
+        self.store.unlearn();
+        if let Some(Opened { model, rows }) = model {
+            self.meaning = self.store.learn(model, rows);
+            return if self.meaning { Ok(()) } else { Err(LOST.into()) };
+        }
+        Ok(())
+    }
+
+    /// Says once that the search is back to words.
+    pub fn lost_meaning(&mut self) -> Option<String> {
+        let lost = self.meaning && !self.store.finds_meaning();
+        self.meaning &= !lost;
+        lost.then(|| LOST.into())
     }
 
     pub fn has_private(&self) -> bool {

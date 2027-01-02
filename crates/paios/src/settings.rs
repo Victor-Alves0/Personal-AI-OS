@@ -40,6 +40,9 @@ pub struct Settings {
     pub old: String,
     /// How long the window that asks for the password waits.
     pub window: String,
+    /// Whether the search also goes by meaning, with a model that is
+    /// downloaded: `on` or `off`.
+    pub meaning: String,
 }
 
 impl Settings {
@@ -67,6 +70,7 @@ impl Settings {
             aging: get("aging", "less").replace("on", "less"),
             old: get("old", "30d"),
             window: get("window", "2m"),
+            meaning: get("meaning", "off"),
         })
     }
 
@@ -77,6 +81,7 @@ impl Settings {
         self.profile()?;
         self.aging()?;
         self.window()?;
+        self.meaning()?;
         let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
         let kept = self.every.iter().filter(|(p, _)| self.copies.contains(p));
         let every = Json::Obj(kept.map(|(p, t)| (p.0.clone(), t.as_str().into())).collect());
@@ -92,6 +97,7 @@ impl Settings {
             ("aging", self.aging.as_str().into()),
             ("old", self.old.as_str().into()),
             ("window", self.window.as_str().into()),
+            ("meaning", self.meaning.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
     }
@@ -140,6 +146,14 @@ impl Settings {
         }
     }
 
+    pub fn meaning(&self) -> Result<bool, String> {
+        match self.meaning.as_str() {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            other => Err(format!("bad meaning {other}, use on or off")),
+        }
+    }
+
     pub fn aging(&self) -> Result<Aging, String> {
         let time = duration(&self.old)?.as_secs();
         if time < 86400 {
@@ -174,8 +188,8 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Settings { idle, max, versions, sessions, profile, aging, old, window, .. } = self;
+        let Settings { idle, max, versions, sessions, profile, aging, old, window, meaning, .. } = self;
         write!(f, "idle {idle}\nmax {max}\nversions {versions}\nsessions {sessions}\n")?;
-        write!(f, "profile {profile}\naging {aging}\nold {old}\nwindow {window}")
+        write!(f, "profile {profile}\naging {aging}\nold {old}\nwindow {window}\nmeaning {meaning}")
     }
 }

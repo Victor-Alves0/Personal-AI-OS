@@ -83,20 +83,26 @@ fn settings(r: &Request) -> String {
     s
 }
 
-pub fn send(r: &Request) -> Result<Reply, String> {
+/// `curl` without any file of settings, which must be said first.
+pub fn command() -> Command {
     let mut c = Command::new(curl());
-    // First, for no file of settings to be read. Without following to other
-    // addresses, which would receive the secret too.
-    c.args(["--disable", "--silent", "--show-error", "--include", "--globoff", "--path-as-is"]);
-    c.args(["--proto", "=http,https", "--noproxy", "*", "--connect-timeout", "15", "--max-time", &LIMIT.to_string()]);
-    c.args(["--config", "-"]);
+    c.arg("--disable");
     // These would say whom to believe, or write down the keys of the connection.
     for v in ["CURL_HOME", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE", "CURL_SSL_BACKEND"] {
         c.env_remove(v);
     }
-    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
+pub fn send(r: &Request) -> Result<Reply, String> {
+    let mut c = command();
+    // Without following to other addresses, which would receive the secret too.
+    c.args(["--silent", "--show-error", "--include", "--globoff", "--path-as-is"]);
+    c.args(["--proto", "=http,https", "--noproxy", "*", "--connect-timeout", "15", "--max-time", &LIMIT.to_string()]);
+    c.args(["--config", "-"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "curl is not installed, and it is what sends the request".into(),
         _ => format!("curl: {e}"),

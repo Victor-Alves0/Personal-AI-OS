@@ -111,7 +111,7 @@ Real token counts depend on each AI and will be measured when they connect.
 - The collections are **encyclopedic and technical texts**, translated from English. They are not personal notes.
 - 250 questions per language: differences of 0.01 or 0.02 may be chance. We ran no significance test.
 - The weight 0.35 was chosen on the same data that evaluates it, so its result is slightly optimistic.
-- The vector test ran in Python. The Rust version does not exist yet.
+- The vector test ran in Python. The Rust version came later, in [study 008](008-hermeneia.md).
 
 ## 7. Repeating it
 

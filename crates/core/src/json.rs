@@ -182,12 +182,58 @@ fn write_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
-struct Parser<'a> {
+/// Also reads large documents a field at a time, without keeping them whole.
+pub(crate) struct Parser<'a> {
     s: &'a str,
     i: usize,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    pub(crate) fn new(s: &'a str) -> Self {
+        Parser { s, i: 0 }
+    }
+
+    /// Calls `each` with the name of every field. It must read the value.
+    pub(crate) fn fields(
+        &mut self,
+        mut each: impl FnMut(&mut Self, String) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.list(b'{', b'}', |p| {
+            p.space();
+            let name = p.string()?;
+            p.space();
+            p.expect(b':')?;
+            each(p, name)
+        })
+    }
+
+    pub(crate) fn items(&mut self, each: impl FnMut(&mut Self) -> Result<(), String>) -> Result<(), String> {
+        self.list(b'[', b']', each)
+    }
+
+    fn list(
+        &mut self,
+        open: u8,
+        close: u8,
+        mut each: impl FnMut(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.space();
+        self.expect(open)?;
+        self.space();
+        if self.peek() == Some(close) {
+            self.i += 1;
+            return Ok(());
+        }
+        loop {
+            each(self)?;
+            self.space();
+            if self.peek() != Some(b',') {
+                return self.expect(close);
+            }
+            self.i += 1;
+        }
+    }
+
     fn error(&self, m: &str) -> String {
         format!("JSON: {m} at byte {}", self.i)
     }
@@ -208,7 +254,7 @@ impl Parser<'_> {
         }
     }
 
-    fn value(&mut self, depth: usize) -> Result<Json, String> {
+    pub(crate) fn value(&mut self, depth: usize) -> Result<Json, String> {
         if depth > MAX_DEPTH {
             return Err(self.error("nested too deep"));
         }
