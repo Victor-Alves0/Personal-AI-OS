@@ -3,15 +3,21 @@
 //! This crate stores opaque records. It does not know what a memory is.
 #![forbid(unsafe_code)]
 
+mod carry;
 mod copies;
 mod files;
+mod objects;
 mod owner;
 mod recovery;
 mod segment;
 mod versions;
 
-pub use copies::{Copier, Report, Restored, Rules, Seen, prepare_copy, restore};
+pub use carry::Depot;
+pub use copies::{Citation, Copier, Forgotten, Report, Restored, Rules, Seen, prepare_copy, restore, restore_with};
+#[doc(hidden)]
+pub use files::faults;
 pub use files::{private_dir, private_file};
+pub use objects::{Incoming, ObjectId, Objects, Outgoing, Stored};
 pub use versions::{Retention, versions};
 
 use owner::{Known, Seal, fingerprint};
@@ -107,6 +113,10 @@ pub struct Vault {
     last_segment: u64,
     random: Random,
     stopped: bool,
+    objects: Objects,
+    /// Records that left the log while opening, because their device erased
+    /// them. What they cite may be free now.
+    dropped: Vec<Vec<u8>>,
     _lock: File,
 }
 
@@ -439,18 +449,32 @@ impl Vault {
             last_segment: 0,
             random,
             stopped: false,
+            objects: Objects::new(root, &header.id, key.derive(b"files"), 0, random),
+            dropped: Vec::new(),
             _lock: lock,
         };
         let known = vault.known_device();
         let mut behind = false;
         let copier = Copier { device: known.as_ref().map_or(0, |k| k.device), ..vault.copier() };
         // Nothing is written in the copies while opening.
-        let rules =
-            Rules { read: &|p| std::fs::read(p), erased: &|_| false, erasures: 0, retention: Retention::NONE, now: 0 };
+        let rules = Rules {
+            read: &|p| std::fs::read(p),
+            erased: &|_| false,
+            erasures: 0,
+            retention: Retention::NONE,
+            now: 0,
+            cites: &|_| Vec::new(),
+            forgotten: &|_| None,
+            limit: None,
+            large: false,
+            stop: &|| true,
+            depot: None,
+        };
         for folder in copies {
             // One that is missing now will be tried again later, and reported.
             if let Ok(r) = copier.run(folder, true, &mut Seen::default(), &rules) {
                 behind |= r.behind;
+                vault.dropped.extend(r.dropped);
             }
         }
         let mut lasts = std::collections::BTreeMap::<u64, u64>::new();
@@ -504,6 +528,11 @@ impl Vault {
             }
         }
         vault.save_state()?;
+        vault.objects = vault.objects.of(vault.device);
+        // What was interrupted is not worth stopping for, only its room.
+        if let Err(e) = vault.objects.clean() {
+            opened.problems.push(format!("could not clean what was left half written: {e}"));
+        }
         Ok((vault, opened))
     }
 
@@ -542,7 +571,56 @@ impl Vault {
             owner: self.owner.clone(),
             device: self.device,
             random: self.random,
+            objects: self.objects.clone(),
         }
+    }
+
+    /// The files of the notes. It can be kept and used without the vault's
+    /// lock, also by several threads.
+    pub fn objects(&self) -> Objects {
+        self.objects.clone()
+    }
+
+    /// Erases from this vault the objects that no note needs, and returns how
+    /// many. Call it after opening, and when something is forgotten, here or
+    /// elsewhere, **before** [`Vault::compact`]: the records still say what was
+    /// theirs, so an interruption never leaves a forgotten file behind.
+    /// `cites` and `forgotten` are those of [`Rules`].
+    ///
+    /// An object made or fetched since the vault was opened stays even if no
+    /// record cites it yet. For one that will never be cited, use
+    /// [`Objects::remove`]; if the program stops first, the next opening and
+    /// this do it. If a part of the log cannot be read, only what was surely
+    /// forgotten goes. What another device made and nobody is known to have
+    /// cited goes after 30 days, because its record may still be on its way.
+    pub fn sweep(
+        &mut self,
+        cites: &dyn Fn(&[u8]) -> Vec<Citation>,
+        forgotten: &dyn Fn(&[u8; 10]) -> Option<Forgotten>,
+    ) -> Result<usize> {
+        if self.objects.list()?.is_empty() {
+            self.dropped.clear();
+            return Ok(0);
+        }
+        let (mut cited, mut problems) = (Vec::new(), Vec::new());
+        let all = files::segments(&self.root.join("log"), &mut problems)?;
+        let mut complete = !problems.iter().any(|p| p.ends_with("is missing"));
+        for (device, number, path) in all {
+            let line = |rev| header_line(&self.id, device, number, rev);
+            match segment::read(&path, &self.records_key, &line) {
+                Ok(s) => {
+                    complete &= s.problems.is_empty();
+                    cited.extend(s.records.iter().flat_map(|(_, data)| cites(data)));
+                }
+                Err(_) => complete = false,
+            }
+        }
+        let dropped: Vec<Citation> = self.dropped.iter().flat_map(|data| cites(data)).collect();
+        let n = self.objects.sweep(&cited, &dropped, complete, forgotten)?;
+        if complete {
+            self.dropped.clear();
+        }
+        Ok(n)
     }
 
     /// Declares, signed, how far this device has written. `now` in seconds.
@@ -626,6 +704,9 @@ impl Vault {
     /// Rewrites this device's files without the records that `keep` refuses.
     /// Each file is replaced whole, so a power cut leaves the old or the new.
     /// Returns how many records were dropped.
+    ///
+    /// A record that cites objects may only leave with its whole note: a
+    /// version of the note on another device may cite them too.
     pub fn compact(&mut self, keep: impl Fn(&[u8]) -> bool) -> Result<usize> {
         if self.stopped {
             return Err(Error::Stopped);

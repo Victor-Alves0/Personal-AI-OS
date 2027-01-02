@@ -5,11 +5,16 @@ Everything needed to read a vault without this program.
 ```text
 vault/
 ├── vault.json               password settings and the protected vault key
-└── log/
-    └── <device>/            16 hexadecimal digits
-        ├── 000001.jsonl     finished
-        ├── 000002.jsonl     in use
-        └── seal.json        how far this device has written, signed
+├── log/
+│   └── <device>/            16 hexadecimal digits
+│       ├── 000001.jsonl     finished
+│       ├── 000002.jsonl     in use
+│       └── seal.json        how far this device has written, signed
+└── files/                   the files of the notes, if any has one
+    └── <device>/
+        └── <object>/        32 hexadecimal digits
+            ├── 000000       64 blocks
+            └── 000001       the rest
 ```
 
 Binary values are base64, standard alphabet, **without padding**. Integers inside cryptographic inputs are little-endian.
@@ -77,6 +82,39 @@ Each following line is a record:
 - `context = H(first line without the line break, 32) ‖ n` as 8 bytes. A record moved to another file or position does not open.
 - `previous` is the tag of the record before it in the same file, or 16 zeros. It reveals removed records.
 
+## Files
+
+A file of a note is an **object**, apart from the log. Its name is 16 random bytes, inside the folder of the device that made it. It is written once and never changed.
+
+- The content is cut in blocks of 1 MiB (1,048,576 bytes). Every block but the last is full. The last may be full too, and an empty file has one empty block.
+- Each part, `000000`, `000001`…, has 64 blocks, one after the other, and the last part has the rest. So any point of the content is found by arithmetic, and no part has more than 67,111,424 bytes.
+- A block on disk is `salt (24) ‖ seal(files key, salt, context, block)`, so 40 bytes more than its content.
+- `files key = H(vault key, "files", 32)`.
+- `context = "paios file 1" ‖ 0 ‖ vault ‖ 0 ‖ device ‖ "-" ‖ object ‖ 0 ‖ n ‖ last`, with the identifiers as the text in the names, `n` the number of the block in the object, from 0, in 8 bytes, and `last` one byte: 1 in the last block, and 0 in the others. Blocks that were changed, swapped, cut, or taken from another object or vault do not open.
+
+The record that cites an object has its size, so the sizes of all the parts are known beforehand. It also has the digest of the content, which is **never** outside what is encrypted, because it would tell who has a known file:
+
+```text
+leaf   = H("paios file block", block, 32)           of each block
+part   = H("paios file part", its leaves, 32)       of each 64
+digest = H("paios file", parts ‖ size in 8 bytes, 32)
+```
+
+The object is complete on the disk before the record that cites it is written. Until then it is in `<object>.new/`, which its device removes if it was interrupted. `incoming-….new/` has what is coming from a copy and was not checked yet.
+
+**An object is complete when it has every part, with the right size.** In a vault that receives and in a copy, each part gets its name only after it is whole, on the disk and read back. So a folder with some of the parts is a transfer that continues later. A part ending in `.damaged` did not decrypt and was set aside, so that a computer with a healthy one sends it again.
+
+### Who erases an object
+
+| Where | When |
+|---|---|
+| In a vault | No note that was not forgotten cites it. If nobody is known to have cited it and another device made it, its record may be on its way: after 30 days |
+| In a copy, by the device that made it | The same and, besides, no version kept there needs it. A version needs what its records cite, unless the note was already forgotten when it was made, or was forgotten `everywhere` |
+| In a copy, by another device | Besides all that, the note was forgotten more than 30 days ago. Without a record that tells, never |
+
+- If a part of a log or a version is missing or damaged, nobody knows what it cites. Then only what was surely forgotten is erased.
+- A note may cite an object of another device only if an earlier version of the same note did. Any other citation first makes a new object with the same content. So forgetting a note, which is final, frees its objects.
+
 ## Seals
 
 ```json
@@ -89,7 +127,7 @@ Each device signs, with the purpose `seal.json`, the number of its last record s
 
 ```text
 copy/
-├── vault.json, log/         the same as the vault
+├── vault.json, log/, files/ the same as the vault
 └── versions/
     ├── 2027-01-01.json      how far each file went on that day, signed
     └── files/               files as they were before being rewritten
@@ -101,6 +139,8 @@ copy/
 ```
 
 Each item of `files` has device, file number, `rev` and last record. The purpose of the signature is `version`. To go back, take each file with that `rev`, from `log/` or from `files/`, and discard the records after the last. A file set aside may lack its last records: they were erased from everywhere.
+
+An object is in the copy once, in `files/`, for all the versions that need it. Objects never stop the notes: a copy may have notes whose files are still coming, and a computer may leave the big ones in the copy. To restore without the password, bring all the objects. The ones that no record cites leave later.
 
 ## Content
 
@@ -142,10 +182,13 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 | Last line without a line break | Power cut in a write never confirmed | Discard it |
 | Whole line that does not open | Damage or tampering | Report it, read the others, never erase it |
 | A number missing among the files | Lost file | Report it |
+| A note cites an object that is not there, or not whole | It is on its way, or this computer does not receive ones so big | Look for it in the copies, part by part |
+| A block of an object does not open | Damage or tampering | Take that part from a copy. The other blocks can be read |
+| A folder ending in `.new` | An interrupted write, never confirmed | Discard it |
 | `vault.json` without a valid signature | Damage or tampering | Take it from a copy. The password still proves the key |
 | `vault.json` with the signature of another owner | It is not this vault | Do not use it, nor write in it |
 | Less than this device once wrote | An older copy was restored | Continue as a **new device** |
 
 ## What an encrypted vault still reveals
 
-How many records exist, their sizes, how many devices there are, and the dates of the files.
+How many records exist, their sizes, how many devices there are, and the dates of the files. Of the files of the notes: how many there are, the size of each, and which device made it. Not their names, kinds, or notes.

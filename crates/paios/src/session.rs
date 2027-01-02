@@ -192,6 +192,12 @@ impl Session {
                 erasures: erased.len() as u64,
                 retention,
                 now: now(),
+                cites: &|_| Vec::new(),
+                forgotten: &|_| None,
+                limit: None,
+                large: true,
+                stop: &|| false,
+                depot: None,
             };
             let mut result = match self.copier.run(&folder, false, seen, &rules) {
                 Ok(r) => {

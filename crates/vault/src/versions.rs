@@ -4,13 +4,14 @@
 //! small signed list. Only files rewritten to erase something take more space,
 //! because the one before is kept while a version needs it.
 
-use crate::copies::{Copier, Rules, Seen, optional, stamp};
+use crate::copies::{Copier, Forgotten, Rules, Scan, Seen, optional, stamp};
 use crate::owner::{read_signed, sign};
 use crate::{Error, FORMAT, Header, Record, Result, files, header_line, segment};
 use paios_core::json::{Json, object};
 use paios_core::time;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 const FOLDER: &str = "versions";
@@ -172,7 +173,71 @@ pub(crate) fn files_on(folder: &Path, day: &str) -> Result<Vec<(u64, u64, Vec<u8
     entries.into_iter().map(read).collect()
 }
 
+/// What the versions of a copy need from the log files.
+pub(crate) struct Past {
+    /// For each file and revision, the days that have it and how far it went.
+    days: HashMap<(u64, u64, u64), Vec<(u64, u64)>>,
+    /// The files set aside.
+    pub aside: Vec<Arc<Scan>>,
+}
+
+impl Past {
+    /// Whether all that the versions need can be read, here or in these.
+    pub fn has_all(&self, now: &[&Scan]) -> bool {
+        let all = now.iter().copied().chain(self.aside.iter().map(|s| &**s));
+        let good: HashSet<_> = all.filter(|s| s.healthy).map(|s| (s.device, s.number, s.revision)).collect();
+        self.aside.iter().all(|s| s.healthy) && self.days.keys().all(|k| good.contains(k))
+    }
+
+    /// Whether going back to some day needs what this record cites. Once a
+    /// version has the forgetting too, it no longer does.
+    pub fn needs(&self, scan: &Scan, seq: u64, forgotten: Option<Forgotten>) -> bool {
+        // With one day to spare, for clocks that disagree.
+        let before = |day: u64| forgotten.is_none_or(|f| !f.everywhere && day <= f.at / 86400 + 1);
+        match self.days.get(&(scan.device, scan.number, scan.revision)) {
+            Some(days) => days.iter().any(|(day, last)| *last >= seq && before(*day)),
+            // Set aside, and the list that needs it may be on its way.
+            None => self.aside.iter().any(|s| std::ptr::eq(&**s, scan)) && before(0),
+        }
+    }
+}
+
+/// The device, number and revision in the name of a file set aside.
+fn parse_old(name: &str) -> Option<(u64, u64, u64)> {
+    let parts: Vec<&str> = name.strip_suffix(".jsonl")?.split('-').collect();
+    let [device, number, revision] = parts[..] else { return None };
+    Some((u64::from_str_radix(device, 16).ok()?, number.parse().ok()?, revision.parse().ok()?))
+}
+
 impl Copier {
+    /// Reads what the versions of this copy cite.
+    pub(crate) fn past_needs(&self, folder: &Path, seen: &mut Seen, rules: &Rules) -> Result<Past> {
+        let mut past = Past { days: HashMap::new(), aside: Vec::new() };
+        for (day, entries) in list(folder, &self.id, self.owner.public())? {
+            for e in entries {
+                past.days.entry((e.device, e.number, e.revision)).or_default().push((day, e.last));
+            }
+        }
+        let dir = folder.join(FOLDER).join(OLD);
+        if !dir.exists() {
+            return Ok(past);
+        }
+        for file in std::fs::read_dir(dir)? {
+            let path = file?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let Some((device, number, _)) = parse_old(&name) else { continue };
+            let now = stamp(&path);
+            if let Some((_, scan)) = seen.aside.get(&path).filter(|(s, _)| *s == now) {
+                past.aside.push(scan.clone());
+                continue;
+            }
+            let scan = Arc::new(self.scan_bytes(device, number, std::fs::read(&path)?, rules));
+            seen.aside.insert(path, (now, scan.clone()));
+            past.aside.push(scan);
+        }
+        Ok(past)
+    }
+
     /// The records as they were on that day, and what could not be read.
     pub fn past(&self, folder: &Path, day: &str) -> Result<(Vec<Record>, Vec<String>)> {
         if Header::read(folder).map_err(|_| Error::Away)?.signer.as_deref() != Some(self.owner.public()) {
@@ -251,9 +316,7 @@ impl Copier {
         for file in std::fs::read_dir(dir.join(OLD))? {
             let path = file?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let parts: Vec<&str> = name.trim_end_matches(".jsonl").split('-').collect();
-            let [device, number, _] = parts[..] else { continue };
-            let (Ok(device), Ok(number)) = (u64::from_str_radix(device, 16), number.parse()) else { continue };
+            let Some((device, number, _)) = parse_old(&name) else { continue };
             if !needed.contains(&name) {
                 let age = path.metadata()?.modified()?;
                 if SystemTime::now().duration_since(age).is_ok_and(|a| a > GRACE) || rules.retention == Retention::NONE
@@ -263,13 +326,13 @@ impl Copier {
                 continue;
             }
             let mark = (stamp(&path), Some((rules.erasures, SystemTime::UNIX_EPOCH)));
-            if rules.erasures == 0 || seen.0.get(&path) == Some(&mark) {
+            if rules.erasures == 0 || seen.equal.get(&path) == Some(&mark) {
                 continue;
             }
             if let Some(clean) = self.without_erased(device, number, &std::fs::read(&path)?, rules)? {
                 files::replace(&path, &clean)?;
             }
-            seen.0.insert(path.clone(), (stamp(&path), mark.1));
+            seen.equal.insert(path.clone(), (stamp(&path), mark.1));
         }
         Ok(())
     }

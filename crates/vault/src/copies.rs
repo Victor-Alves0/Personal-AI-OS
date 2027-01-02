@@ -3,24 +3,37 @@
 //! Nothing that comes from a copy is trusted before it decrypts, and no
 //! healthy file is ever replaced by a damaged or an older one.
 
+use crate::carry::{self, Carrier, Depot, Folder};
+use crate::objects::{Holding, ObjectId, Objects, parts};
 use crate::owner::{self, Seal};
 use crate::segment::{self, Segment};
 use crate::versions::{self, Retention};
 use crate::{Error, HEADER, Header, Key, Random, Record, Result, files, header_line};
 use paios_crypto::owner::Owner;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
+/// How long the objects of another device stay after their note is forgotten.
+const WAIT: u64 = 30 * 86400;
 /// Used when the chosen folder already has other things in it.
 const SUBFOLDER: &str = "paios-vault";
 
 pub(crate) type Stamp = Option<(u64, SystemTime)>;
 
-/// Files that were equal the last time, so as not to read them again.
+/// What was read the last time, so as not to read it again. One for each copy.
 #[derive(Default)]
-pub struct Seen(pub(crate) HashMap<PathBuf, (Stamp, Stamp)>);
+pub struct Seen {
+    /// Files that were equal.
+    pub(crate) equal: HashMap<PathBuf, (Stamp, Stamp)>,
+    /// What each log file cites, on both sides.
+    plans: HashMap<PathBuf, ((Stamp, Stamp), Plan)>,
+    /// What each file set aside cites.
+    pub(crate) aside: HashMap<PathBuf, (Stamp, Arc<Scan>)>,
+    /// When this computer, and the copy, had no more room.
+    pub(crate) full: [Option<Instant>; 2],
+}
 
 #[derive(Default)]
 pub struct Report {
@@ -29,8 +42,20 @@ pub struct Report {
     /// Files written in the copy.
     pub sent: usize,
     pub problems: Vec<String>,
+    pub objects_received: usize,
+    pub objects_sent: usize,
+    /// Objects left for later, because it was asked to stop or something
+    /// failed. Another pass continues.
+    pub pending: usize,
+    /// In the copy and not here, for being over the limit.
+    pub waiting: Vec<(ObjectId, u64)>,
+    /// Cited, and whole neither here nor in this copy. Usually on the way from
+    /// another computer.
+    pub missing: Vec<(ObjectId, u64)>,
     /// The copy had more from this very device than this computer.
     pub(crate) behind: bool,
+    /// Records that left the log because their device erased them.
+    pub(crate) dropped: Vec<Vec<u8>>,
 }
 
 /// What is needed to compare and decrypt, apart from the open vault, so that
@@ -42,9 +67,34 @@ pub struct Copier {
     pub(crate) owner: Arc<Owner>,
     pub(crate) random: Random,
     pub(crate) device: u64,
+    pub(crate) objects: Objects,
+}
+
+/// A record says that its note has this object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Citation {
+    pub object: ObjectId,
+    pub size: u64,
+    /// The note, the same in all its versions.
+    pub note: [u8; 10],
+}
+
+/// How a note was forgotten, which is final.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Forgotten {
+    /// Seconds since 1970, from the record that forgot it.
+    pub at: u64,
+    /// From the earlier versions too.
+    pub everywhere: bool,
 }
 
 /// What only the caller knows.
+///
+/// A complete pass over a copy is one [`Copier::run`]. To give the person the
+/// news without waiting for big files, run it twice: first with `large:
+/// false`, then take in what was received, then with `large: true`, which finds
+/// the notes already equal. With a [`Depot`], send the folder between the two:
+/// objects are erased from the copy only in the second.
 pub struct Rules<'a> {
     /// Reads a file of the vault while nobody is writing it.
     pub read: &'a dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
@@ -55,6 +105,56 @@ pub struct Rules<'a> {
     pub retention: Retention,
     /// Seconds since 1970.
     pub now: u64,
+    /// The objects that a record cites, whatever its kind and even if the rest
+    /// of it is not understood: what nobody cites is erased. Called from this
+    /// thread, and remembered in [`Seen`] while the file does not change, so it
+    /// must depend only on the record.
+    pub cites: &'a dyn Fn(&[u8]) -> Vec<Citation>,
+    /// Whether and when a note was forgotten. Asked again on each pass. Never
+    /// for a note that was only replaced or went back to an earlier version.
+    pub forgotten: &'a dyn Fn(&[u8; 10]) -> Option<Forgotten>,
+    /// Objects over this many bytes are not received, and stay in the copy
+    /// until [`Copier::fetch`]. Nothing means no limit.
+    pub limit: Option<u64>,
+    /// Objects of more than one part (64 MiB) move too, and what was forgotten
+    /// leaves the copy.
+    pub large: bool,
+    /// Asked between parts. Once true no other object is moved, and the notes
+    /// still are. What was moved stays moved.
+    pub stop: &'a dyn Fn() -> bool,
+    /// Where the copy keeps its objects, if not in its folder.
+    pub depot: Option<&'a dyn Depot>,
+}
+
+/// What a log file cites.
+#[derive(Default)]
+pub(crate) struct Scan {
+    pub device: u64,
+    pub number: u64,
+    pub revision: u64,
+    /// Everything in it could be read.
+    pub healthy: bool,
+    /// With the number of the record.
+    pub cites: Vec<(u64, Citation)>,
+}
+
+/// A log file on both sides, as they are and as this pass will leave them.
+#[derive(Clone)]
+struct Plan {
+    here: Arc<Scan>,
+    there: Arc<Scan>,
+    here_then: Arc<Scan>,
+    there_then: Arc<Scan>,
+}
+
+/// What a whole pass needs to know about the objects.
+struct Plans {
+    all: Vec<Plan>,
+    /// Nothing is missing nor damaged in the logs as they will be.
+    complete_here: bool,
+    complete_there: bool,
+    /// Cited by this vault, as it will be, in notes that were not forgotten.
+    want: Vec<(ObjectId, u64)>,
 }
 
 struct Side {
@@ -100,6 +200,10 @@ fn choose(mine: &Side, theirs: &Side) -> Choice {
     }
 }
 
+fn decide(mine: &Side, theirs: &Side) -> Choice {
+    if theirs.bytes.is_empty() && mine.healthy { Choice::Give } else { choose(mine, theirs) }
+}
+
 impl Copier {
     /// Whether the vault's own folder still has the vault that is open.
     pub fn check(&self) -> Result<()> {
@@ -122,34 +226,227 @@ impl Copier {
         Side { healthy, revision: segment.as_ref().map_or(0, |s| s.revision), last, segment, bytes }
     }
 
-    /// Makes `folder` and the vault equal. While `opening`, it only receives,
-    /// and this device's own files may still change.
+    fn scan(&self, device: u64, number: u64, side: &Side, rules: &Rules) -> Scan {
+        let records = side.segment.iter().flat_map(|s| &s.records);
+        let cites = records.flat_map(|(seq, data)| (rules.cites)(data).into_iter().map(|c| (*seq, c))).collect();
+        Scan { device, number, revision: side.revision, healthy: side.healthy, cites }
+    }
+
+    /// A log file that is not in `log/` any more.
+    pub(crate) fn scan_bytes(&self, device: u64, number: u64, bytes: Vec<u8>, rules: &Rules) -> Scan {
+        self.scan(device, number, &self.side(device, number, bytes), rules)
+    }
+
+    /// Every log file of both sides, by device and number.
+    fn all_segments(&self, folder: &Path) -> Result<BTreeSet<(u64, u64)>> {
+        let mut all = BTreeSet::new();
+        for root in [&self.root, folder] {
+            let found = files::segments(&root.join("log"), &mut Vec::new())?;
+            all.extend(found.into_iter().map(|(device, number, _)| (device, number)));
+        }
+        Ok(all)
+    }
+
+    /// Reads what changed in the logs, to know what both sides need.
+    fn plans(&self, folder: &Path, seen: &mut Seen, rules: &Rules) -> Result<Plans> {
+        let mut all = Vec::new();
+        let names = self.all_segments(folder)?;
+        // Each device counts its files from 1, without gaps.
+        let whole = names.iter().all(|(device, number)| *number <= 1 || names.contains(&(*device, number - 1)));
+        for (device, number) in names {
+            let name = format!("log/{device:016x}/{number:06}.jsonl");
+            let (here, there) = (self.root.join(&name), folder.join(&name));
+            let stamps = (stamp(&here), stamp(&there));
+            if let Some((_, plan)) = seen.plans.get(&there).filter(|(s, _)| *s == stamps) {
+                all.push(plan.clone());
+                continue;
+            }
+            let (a, b) = (optional((rules.read)(&here))?, optional(std::fs::read(&there))?);
+            let (equal, none) = (a == b, b.is_none());
+            let a = self.side(device, number, a.unwrap_or_default());
+            let scan = Arc::new(self.scan(device, number, &a, rules));
+            let plan = if equal {
+                Plan { here: scan.clone(), there: scan.clone(), here_then: scan.clone(), there_then: scan }
+            } else {
+                let b = self.side(device, number, b.unwrap_or_default());
+                let other = Arc::new(self.scan(device, number, &b, rules));
+                let (here_then, there_then) = match decide(&a, &b) {
+                    Choice::Give => (scan.clone(), scan.clone()),
+                    // Only received when the vault is opened again.
+                    Choice::Take if device != self.device => (other.clone(), other.clone()),
+                    _ => (scan.clone(), other.clone()),
+                };
+                let there = if none { Arc::default() } else { other };
+                Plan { here: scan, there, here_then, there_then }
+            };
+            seen.plans.insert(there, (stamps, plan.clone()));
+            all.push(plan);
+        }
+        let mut want = BTreeMap::new();
+        for (_, c) in all.iter().flat_map(|p| &p.here_then.cites) {
+            if (rules.forgotten)(&c.note).is_none() {
+                want.insert(c.object, c.size);
+            }
+        }
+        Ok(Plans {
+            complete_here: whole && all.iter().all(|p| p.here_then.healthy),
+            complete_there: whole && all.iter().all(|p| p.there_then.healthy),
+            want: want.into_iter().collect(),
+            all,
+        })
+    }
+
+    /// The objects that this copy lacks and this vault has, with the size of
+    /// their content. Only compares names and sizes.
+    pub fn lacks(&self, folder: &Path, seen: &mut Seen, rules: &Rules) -> Result<Vec<(ObjectId, u64)>> {
+        self.header(folder, true, &mut Report::default())?;
+        let plans = self.plans(folder, seen, rules)?;
+        let own = Folder::new(folder, &self.tag());
+        let c = Carrier::new(&self.objects, rules.depot.unwrap_or(&own), rules)?;
+        let whole = |side: &Holding, id: &ObjectId, size| side.get(id).is_some_and(|h| h.is_whole(size));
+        Ok(plans.want.into_iter().filter(|(id, n)| whole(&c.here, id, *n) && !whole(&c.there, id, *n)).collect())
+    }
+
+    /// Reads every object, here and in the copy, and replaces what is damaged
+    /// on one side with what is healthy on the other. Takes as long as
+    /// reading everything: only for a person who asked.
+    pub fn examine(&self, folder: &Path, seen: &mut Seen, rules: &Rules) -> Result<Report> {
+        let mut r = Report::default();
+        self.header(folder, true, &mut r)?;
+        let want = self.plans(folder, seen, rules)?.want;
+        let own = Folder::new(folder, &self.tag());
+        let mut c = Carrier::new(&self.objects, rules.depot.unwrap_or(&own), rules)?;
+        c.examine(&want, &mut r);
+        c.carry(&want, seen, &mut r);
+        c.sum_up(&want, &mut r);
+        Ok(r)
+    }
+
+    /// Erases from this vault what other devices erased from their notes, which
+    /// is about to leave this log.
+    fn let_go(&self, plans: &Plans, c: &mut Carrier, r: &mut Report) {
+        if !plans.complete_here {
+            return;
+        }
+        let want: HashSet<ObjectId> = plans.want.iter().map(|w| w.0).collect();
+        let changed = plans.all.iter().filter(|p| !Arc::ptr_eq(&p.here, &p.here_then));
+        for (_, cite) in changed.flat_map(|p| &p.here.cites) {
+            if !want.contains(&cite.object) && c.here.remove(&cite.object).is_some() {
+                let gone = self.objects.remove(&cite.object);
+                r.problems.extend(gone.err().map(|e| format!("could not erase a forgotten file yet: {e}")));
+            }
+        }
+    }
+
+    /// Erases from the copy the objects that nobody needs any more.
+    fn free(
+        &self,
+        folder: &Path,
+        plans: &Plans,
+        c: &mut Carrier,
+        seen: &mut Seen,
+        rules: &Rules,
+    ) -> Result<Vec<String>> {
+        #[derive(Default)]
+        struct Known {
+            live: bool,
+            kept: bool,
+            forgotten: bool,
+            recent: bool,
+            everywhere: bool,
+        }
+        let want: HashSet<ObjectId> = plans.want.iter().map(|w| w.0).collect();
+        let mut all: HashMap<ObjectId, Known> =
+            c.there.keys().filter(|id| !want.contains(id)).map(|id| (*id, Known::default())).collect();
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        let past = self.past_needs(folder, seen, rules)?;
+        let now: Vec<&Scan> = plans.all.iter().map(|p| &*p.there_then).collect();
+        let complete = plans.complete_there && past.has_all(&now);
+        for plan in &plans.all {
+            // Those before this pass only tell what was forgotten.
+            for (scan, current) in [(&plan.here, false), (&plan.there, false), (&plan.there_then, true)] {
+                for (seq, cite) in &scan.cites {
+                    let Some(k) = all.get_mut(&cite.object) else { continue };
+                    k.learn(rules, cite, current);
+                    k.kept |= current && past.needs(scan, *seq, (rules.forgotten)(&cite.note));
+                }
+            }
+        }
+        for scan in &past.aside {
+            for (seq, cite) in &scan.cites {
+                let Some(k) = all.get_mut(&cite.object) else { continue };
+                k.learn(rules, cite, false);
+                k.kept |= past.needs(scan, *seq, (rules.forgotten)(&cite.note));
+            }
+        }
+        impl Known {
+            fn learn(&mut self, rules: &Rules, cite: &Citation, current: bool) {
+                match (rules.forgotten)(&cite.note) {
+                    Some(f) => {
+                        self.forgotten = true;
+                        self.everywhere |= f.everywhere;
+                        self.recent |= f.at.saturating_add(WAIT) > rules.now;
+                    }
+                    None => self.live |= current,
+                }
+            }
+        }
+        let gone = |id: &ObjectId, k: &Known| {
+            !k.live
+                && !k.kept
+                && if id.device == self.device {
+                    complete || k.everywhere
+                } else {
+                    // Without a trace, it may be on its way.
+                    complete && k.forgotten && !k.recent
+                }
+        };
+        let mut gone: Vec<ObjectId> = all.iter().filter(|(id, k)| gone(id, k)).map(|(id, _)| *id).collect();
+        gone.sort();
+        let mut r = Report::default();
+        c.erase(&gone, &mut r);
+        Ok(r.problems)
+    }
+
+    /// Makes `folder` and the vault equal. While `opening`, it only receives
+    /// notes, and this device's own files may still change.
     pub fn run(&self, folder: &Path, opening: bool, seen: &mut Seen, rules: &Rules) -> Result<Report> {
         let mut r = Report::default();
         self.header(folder, opening, &mut r)?;
         let (mine, theirs) = (self.root.join("log"), folder.join("log"));
-        let mut all = BTreeSet::new();
-        for log in [&mine, &theirs] {
-            let found = files::segments(log, &mut Vec::new())?;
-            all.extend(found.into_iter().map(|(device, number, _)| (device, number)));
+        let own = Folder::new(folder, &self.tag());
+        // Objects never stop the notes, nor the opening of the vault.
+        let mut cargo = None;
+        if !opening {
+            let plans = self.plans(folder, seen, rules)?;
+            match Carrier::new(&self.objects, rules.depot.unwrap_or(&own), rules) {
+                Ok(c) => cargo = Some((plans, c)),
+                Err(e) => r.problems.push(format!("the files of the notes were not copied: {e}")),
+            }
         }
-        for (device, number) in all {
+        if let Some((plans, c)) = &mut cargo {
+            self.let_go(plans, c, &mut r);
+            let small: Vec<_> = plans.want.iter().copied().filter(|(_, size)| parts(*size) == 1).collect();
+            c.carry(&small, seen, &mut r);
+        }
+        for (device, number) in self.all_segments(folder)? {
             let name = format!("{device:016x}/{number:06}.jsonl");
             let (here, there) = (mine.join(&name), theirs.join(&name));
             let stamps = (stamp(&here), stamp(&there));
-            if stamps.0.is_some() && seen.0.get(&there) == Some(&stamps) {
+            if stamps.0.is_some() && seen.equal.get(&there) == Some(&stamps) {
                 continue;
             }
             let (a, b) = (optional((rules.read)(&here))?, optional(std::fs::read(&there))?);
             if a == b {
-                seen.0.insert(there, stamps);
+                seen.equal.insert(there, stamps);
                 continue;
             }
             let a_missing = a.is_none();
             let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
             let (a, b) = (self.side(device, number, a), self.side(device, number, b));
-            let choice = if b.bytes.is_empty() && a.healthy { Choice::Give } else { choose(&a, &b) };
-            match choice {
+            match decide(&a, &b) {
                 Choice::Take if device == self.device && !opening => {
                     r.problems.push(format!("{name}: the copy is ahead, lock and unlock to receive it"));
                 }
@@ -160,6 +457,11 @@ impl Copier {
                     files::private_dir(here.parent().expect("inside log"))?;
                     files::replace(&here, &b.bytes)?;
                     r.behind |= device == self.device;
+                    if opening && let Some(s) = &b.segment {
+                        let left: HashSet<u64> = s.records.iter().map(|r| r.0).collect();
+                        let gone = a.segment.iter().flat_map(|s| &s.records).filter(|(seq, _)| !left.contains(seq));
+                        r.dropped.extend(gone.map(|(_, data)| data.clone()));
+                    }
                     let had: HashSet<u64> = a.segment.iter().flat_map(|s| s.records.iter().map(|r| r.0)).collect();
                     let new = b.segment.into_iter().flat_map(|s| s.records).filter(|(seq, _)| !had.contains(seq));
                     r.received.extend(new.map(|(seq, data)| Record { device, seq, data }));
@@ -168,6 +470,18 @@ impl Copier {
                 Choice::Give => {
                     if b.healthy && b.revision < a.revision {
                         self.set_aside(folder, device, number, &b.bytes, rules)?;
+                    }
+                    if let Some((plans, c)) = &mut cargo {
+                        // Written while this pass was going on.
+                        let now = self.scan(device, number, &a, rules).cites;
+                        let late = now.iter().map(|(_, c)| c).filter(|c| (rules.forgotten)(&c.note).is_none());
+                        let late: BTreeMap<_, _> = late.map(|c| (c.object, c.size)).collect();
+                        let known: HashSet<ObjectId> = plans.want.iter().map(|w| w.0).collect();
+                        let late: Vec<_> = late.into_iter().filter(|(id, _)| !known.contains(id)).collect();
+                        c.look_again(&late);
+                        let small: Vec<_> = late.iter().copied().filter(|(_, size)| parts(*size) == 1).collect();
+                        c.carry(&small, seen, &mut r);
+                        plans.want.extend(late);
                     }
                     files::private_dir(there.parent().expect("inside log"))?;
                     files::replace(&there, &a.bytes)?;
@@ -189,6 +503,18 @@ impl Copier {
         }
         if !opening {
             self.keep_versions(folder, seen, rules)?;
+        }
+        if let Some((plans, c)) = &mut cargo {
+            if rules.large {
+                let large: Vec<_> = plans.want.iter().copied().filter(|(_, size)| parts(*size) > 1).collect();
+                c.carry(&large, seen, &mut r);
+                if !(rules.stop)() {
+                    let freed = self.free(folder, plans, c, seen, rules);
+                    r.problems
+                        .extend(freed.unwrap_or_else(|e| vec![format!("could not erase forgotten files yet: {e}")]));
+                }
+            }
+            c.sum_up(&plans.want, &mut r);
         }
         Ok(r)
     }
@@ -304,11 +630,33 @@ pub struct Restored {
     pub code: Option<String>,
     /// When a device last declared, signed, what it had written.
     pub at: Option<u64>,
+    /// How many files of notes came too.
+    pub objects: usize,
+    /// Those that did not, for being over the limit.
+    pub waiting: Vec<(ObjectId, u64)>,
+    /// What went wrong with them. The notes are all here.
+    pub problems: Vec<String>,
 }
 
 /// Brings a vault back from a copy, as it is there or as it was on a day that
-/// has a version.
+/// has a version, with every object. If it is interrupted, the next time
+/// continues.
 pub fn restore(folder: &Path, root: &Path, day: Option<&str>) -> Result<Restored> {
+    restore_with(folder, root, day, None, None)
+}
+
+/// The same, without the objects over `limit` bytes, and from a `depot` if the
+/// copy does not keep them in its folder.
+///
+/// There is no password here, so nobody knows which objects a day had: all
+/// that are in the copy come, and the ones that are not cited leave later.
+pub fn restore_with(
+    folder: &Path,
+    root: &Path,
+    day: Option<&str>,
+    limit: Option<u64>,
+    depot: Option<&dyn Depot>,
+) -> Result<Restored> {
     if root.join(HEADER).exists() {
         return Err(Error::Damaged("there is already a vault here".into()));
     }
@@ -342,9 +690,11 @@ pub fn restore(folder: &Path, root: &Path, day: Option<&str>) -> Result<Restored
         }
     }
     files::private_dir(root)?;
+    let own = Folder::new(&folder, "restore");
+    let carry::Brought { objects, waiting, problems } = carry::bring_all(depot.unwrap_or(&own), root, limit);
     // Last, so that an interrupted restore is not taken for a whole vault.
     files::replace(&root.join(HEADER), &header)?;
-    Ok(Restored { folder, code: signer.map(|s| owner::code(&s)), at })
+    Ok(Restored { folder, code: signer.map(|s| owner::code(&s)), at, objects, waiting, problems })
 }
 
 #[cfg(test)]

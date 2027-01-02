@@ -274,6 +274,12 @@ fn sync_on(v: &Vault, folder: &Path, day: u64, gone: &str) -> Result<Report, Err
         erasures: u64::from(!gone.is_empty()),
         retention: Retention::DEFAULT,
         now: day * 86400 + 5,
+        cites: &|_| Vec::new(),
+        forgotten: &|_| None,
+        limit: None,
+        large: true,
+        stop: &|| false,
+        depot: None,
     };
     v.copier().run(folder, false, &mut Seen::default(), &rules)
 }
