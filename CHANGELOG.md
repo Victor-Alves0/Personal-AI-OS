@@ -17,6 +17,7 @@ Nothing has been released yet. This is what `main` has, and will become 0.1.0.
 - Signature of the owner, with Ed25519 and ML-DSA-65: a false vault is refused and announced ([#13](https://github.com/Victor-Alves0/Personal-AI-OS/pull/13)).
 - Versions: the history of a note, and earlier days of the whole vault ([#14](https://github.com/Victor-Alves0/Personal-AI-OS/pull/14)).
 - `paios ui`: everything in the browser, in English and Portuguese ([#16](https://github.com/Victor-Alves0/Personal-AI-OS/pull/16)).
+- Sessions: each session of Claude Code, Codex, Gemini CLI or Antigravity is recorded by `paios` as one note, and the next one in the same project starts from it. `paios connect --no-sessions` and `paios config sessions off` turn it off ([#17](https://github.com/Victor-Alves0/Personal-AI-OS/pull/17)).
 
 ### Changed
 

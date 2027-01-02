@@ -9,9 +9,6 @@ on:
     paths: [.github/workflows/release.yml]
 permissions:
   contents: read
-defaults:
-  run:
-    shell: bash
 jobs:
   build:
     strategy:
@@ -34,14 +31,16 @@ jobs:
       - uses: actions/checkout@v7
       - name: The tag, Cargo.toml and CHANGELOG.md agree
         if: github.ref_type == 'tag'
+        shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
           grep -Fx "version = \"$version\"" Cargo.toml
           grep -F "## [$version]" CHANGELOG.md
-      - run: rustup update stable --no-self-update && rustup default stable && rustup target add "$TARGET"
-      - run: cargo test --workspace --locked --target "$TARGET"
-      - run: cargo build --release --locked -p paios --target "$TARGET"
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - run: cargo test --workspace --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p paios --target ${{ matrix.target }}
       - name: Pack
+        shell: bash
         run: |
           name="paios-$TARGET"
           mkdir "$name"

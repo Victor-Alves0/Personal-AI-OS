@@ -2,7 +2,7 @@
 
 One memory for all your AIs, encrypted, on your own computer.
 
-Each AI keeps its own memory, or none, and you repeat yourself. With `paios`, what Claude Code saves can be found by Codex, Gemini CLI and any other AI that speaks [MCP](https://modelcontextprotocol.io). The memory is yours: no account, no server of ours, and it works without internet.
+Each AI keeps its own memory, or none, and you repeat yourself. With `paios`, what Claude Code saves can be found by Codex, Gemini CLI and any other AI that speaks [MCP](https://modelcontextprotocol.io). Stop in one and go on in another: the next one starts knowing where you were. The memory is yours: no account, no server of ours, and it works without internet.
 
 ![The memories as a graph, in the browser](docs/screen.png)
 
@@ -42,7 +42,7 @@ paios unlock               # opens it; by default closes after 15 idle minutes
 paios remember "Ana is allergic to peanuts" --tag person
 paios search "what is Ana allergic to"
 
-paios connect              # gives the memory to the AIs installed here
+paios connect              # gives the memory to the AIs installed here, and records their sessions
 paios ui                   # shows everything in the browser
 paios lock
 ```
@@ -77,7 +77,7 @@ An AI can also do the installation, but never give it the password: run `paios i
 | DeepSeek | DeepSeek Harness | `paios connect deepseek` gives the line to paste |
 | Any other with MCP | | `paios connect NAME` gives the settings to paste |
 
-Claude Code and Codex were tested in real conversations. Gemini CLI and Antigravity were tested only up to being connected, and the line for DeepSeek Harness only follows its documentation. They still need [somebody to try them](https://github.com/Victor-Alves0/Personal-AI-OS/issues/new/choose).
+What was tested: Claude Code and Codex, sharing the memory in real conversations. Gemini CLI and Antigravity, only up to being connected. DeepSeek Harness and the [sessions](#sessions) of Gemini CLI and Antigravity only follow the documentation. If you use one of them, [tell us how it went](https://github.com/Victor-Alves0/Personal-AI-OS/issues/new/choose).
 
 Chat websites and phone apps cannot reach a program on your computer, so they are not included.
 
@@ -88,6 +88,20 @@ paios connect codex --read-only --space work
 paios clients
 paios disconnect codex
 ```
+
+### Sessions
+
+`paios connect` also adds hooks to Claude Code, Codex, Gemini CLI and Antigravity. While the vault is open, each session becomes one encrypted note: what you asked, the files that changed and, except in Antigravity, the last answer. The next session in the same project, in any of these AIs, starts with a short summary of it. No AI is asked to write it, so the record itself costs no tokens.
+
+In Codex, type `/hooks` and trust the ones of `paios`. Passwords and keys are hidden when they look like one, which cannot recognise all of them.
+
+```sh
+paios connect claude --no-sessions   # the memory, without recording
+paios config sessions 30d            # how long they are kept; 90d unless you change it
+paios config sessions off            # record nothing
+```
+
+If you connected an AI before this existed, run `paios connect` again. [How it works](docs/architecture/README.md#sessions-and-passing-them-on).
 
 ### Private notes
 

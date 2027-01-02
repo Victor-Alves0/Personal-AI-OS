@@ -31,5 +31,6 @@ Already known, and not a new problem:
 
 - While the vault is open, a program of the same user can use it as the person does. Private notes still ask for the password.
 - What an AI reads goes to the company that runs it.
+- The record of a session hides only what looks like a password or a key.
 - Whoever has the recovery key and a copy of the vault can read everything.
 - An old copy still opens with the old password. Changing the vault key itself is not built yet.
