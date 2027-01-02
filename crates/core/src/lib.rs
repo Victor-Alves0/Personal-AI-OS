@@ -16,10 +16,10 @@ pub mod store;
 pub mod text;
 pub mod time;
 
-pub use event::{Body, Event, Folder, Id, Mark, Note, Used, VersionId};
+pub use event::{Body, Event, Folder, Id, Mark, Note, Origin, Used, VersionId};
 pub use secret::Secret;
 pub use skill::{Skill, Use};
-pub use store::{Access, Aging, Draft, Filter, Found, Store, Strength};
+pub use store::{Access, Aging, Draft, Filter, Found, Source, Store, Strength};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
