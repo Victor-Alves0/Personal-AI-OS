@@ -2109,6 +2109,152 @@ body.opening .safe {
 .li code {
   margin-left: auto;
 }
+/* skills */
+button.li {
+  width: 100%;
+  text-align: left;
+}
+button.li:hover:not(:disabled) {
+  background: #ffffff08;
+}
+.skill .what,
+.one .what {
+  min-width: 0;
+}
+.what b {
+  display: block;
+  font-weight: 500;
+}
+.skill .who {
+  display: flex;
+  gap: 4px;
+}
+#skq {
+  flex: none;
+  max-width: 1040px;
+  margin-bottom: 12px;
+}
+.note {
+  padding: 14px 4px;
+  font-size: 13.5px;
+}
+.about {
+  max-width: 1040px;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.facts,
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#skills .facts {
+  margin-bottom: 14px;
+}
+.files {
+  flex: none;
+  margin: 14px 0 10px;
+  max-height: 130px;
+  overflow: auto;
+}
+.files .pill.on {
+  color: var(--ink);
+  border-color: #8a8a8a;
+}
+pre.skill {
+  max-width: 1040px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #131313cc;
+  font:
+    14px/1.55 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#skills h1.cut {
+  min-width: 0;
+}
+dialog.shelf {
+  width: min(680px, calc(100% - 24px));
+}
+#shelf {
+  max-height: 56vh;
+  overflow: auto;
+}
+.one {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding: 4px 0 12px;
+}
+.one + .one {
+  border-top: 1px solid #292929;
+}
+.one .li {
+  padding: 8px 4px;
+  min-height: 52px;
+}
+.one .li:disabled {
+  opacity: 0.55;
+}
+.one > .facts,
+.one > .files,
+.one > pre {
+  grid-column: 1/-1;
+}
+.one pre.skill {
+  max-height: 34vh;
+  overflow: auto;
+}
+.tick {
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.tick svg {
+  width: 15px;
+  height: 15px;
+  opacity: 0;
+}
+[aria-checked="true"] > .tick {
+  background: #eee;
+  color: #111;
+}
+[aria-checked="true"] > .tick svg {
+  opacity: 1;
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+@media (max-width: 800px) {
+  #skills .li {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  #skills .li.skill .what {
+    flex-basis: 100%;
+  }
+  #skills .li.skill .meta {
+    justify-content: flex-start;
+    padding: 0;
+  }
+  #skills .li .btn {
+    order: 1;
+    flex: 1 0 40%;
+  }
+  #skills .head [data-sk="accept"] {
+    width: auto;
+    padding: 0 14px;
+  }
+}
 /* The window that asks for the password. */
 .safe b {
   color: var(--ink);

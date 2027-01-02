@@ -65,7 +65,7 @@ fn snapshot(root: &Path) -> Snapshot {
 
 /// Runs it without ever asking anything, and gives the exit code, the output
 /// and what it complained about.
-fn run(mut c: Command) -> Result<(i32, String, String)> {
+pub fn run(mut c: Command) -> Result<(i32, String, String)> {
     let name = c.get_program().to_string_lossy().into_owned();
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // No window flashing on the screen.

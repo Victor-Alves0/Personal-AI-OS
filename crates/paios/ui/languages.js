@@ -1,5 +1,5 @@
 // The AIs, by the names they are connected with.
-const NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Gemini", deepseek: "DeepSeek" };
+const NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Antigravity", deepseek: "DeepSeek" };
 
 // To add a language, copy `pt`, change its name and translate the right side.
 // What is missing appears in English.
@@ -199,6 +199,35 @@ const LANGUAGES = {
       "You can close this tab": "Pode fechar esta aba",
       "Zoom in": "Aproximar",
       "Zoom out": "Afastar",
+      Accept: "Aceitar",
+      "Add skills": "Adicionar skills",
+      "Already here": "Já está aqui",
+      "Changed there": "Mudou lá",
+      "Changed in two computers: choose in History": "Mudou em dois computadores: escolha no Histórico",
+      Files: "Arquivos",
+      "Folder or address": "Pasta ou endereço",
+      "Has its own": "Tem a própria",
+      "Hidden characters": "Caracteres ocultos",
+      "Keep that": "Manter essa",
+      "No skills": "Nenhuma skill",
+      "Not text": "Não é texto",
+      "Not written": "Não gravada",
+      "Nothing new in your AIs": "Nada novo nas suas IAs",
+      Off: "Desligada",
+      "On request": "A pedido",
+      "Password or key?": "Senha ou chave?",
+      Programs: "Programas",
+      "Programs on this computer can read the skills that are on, also with the vault locked.": "Programas deste computador podem ler as skills ligadas, também com o cofre trancado.",
+      "Proposed by": "Proposta por",
+      Read: "Ler",
+      Reject: "Recusar",
+      Removed: "Removida",
+      "Replaces yours": "Substitui a sua",
+      "Runs commands when used": "Executa comandos ao ser usada",
+      Searching: "Buscando",
+      "Turn on": "Ligar",
+      "Use the vault's": "Usar a do cofre",
+      "Uses tools without asking": "Usa ferramentas sem perguntar",
     },
   },
 };

@@ -3,7 +3,6 @@
 //! This crate stores opaque records. It does not know what a memory is.
 #![forbid(unsafe_code)]
 
-mod base64;
 mod copies;
 mod files;
 mod owner;
@@ -12,9 +11,11 @@ mod segment;
 mod versions;
 
 pub use copies::{Copier, Report, Restored, Rules, Seen, prepare_copy, restore};
+pub use files::{private_dir, private_file};
 pub use versions::{Retention, versions};
 
 use owner::{Known, Seal, fingerprint};
+use paios_core::base64;
 use paios_core::json::{Json, object};
 use paios_crypto::owner::Owner;
 use paios_crypto::{self as crypto, Key, PasswordCost, SALT};

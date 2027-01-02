@@ -4,16 +4,19 @@
 //! keeps the rules testable and lets other programs embed them.
 #![forbid(unsafe_code)]
 
+pub mod base64;
 pub mod event;
 pub mod index;
 pub mod json;
 pub mod query;
 pub mod similar;
+pub mod skill;
 pub mod store;
 pub mod text;
 pub mod time;
 
 pub use event::{Body, Event, Folder, Id, Note, VersionId};
+pub use skill::{Skill, Use};
 pub use store::{Access, Draft, Filter, Found, Store, Strength};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 // The screens. They show what the program hands out and ask it for changes;
 // every rule about who may see or do something is there, not here.
+import { skills } from "./skills.js";
 const $ = (s, e = document) => e.querySelector(s),
   $$ = (s, e = document) => [...e.querySelectorAll(s)],
   esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -187,6 +188,7 @@ let N = [],
   A = [],
   K = [];
 const forgetAll = () => {
+  SKILLS.forget();
   N = [];
   SP = Object.create(null);
   LOOK = new Map();
@@ -2358,7 +2360,12 @@ const SORT = { new: "Newest", old: "Oldest", az: "A–Z", edits: "Most edited" }
                 .replace(/^1d$/, "24 h")
                 .replace(/^(\d+)d$/, `$1 ${t("days")}`)
                 .replaceAll("/", " / ");
+const SKILLS = skills({
+  ...{ $, $$, esc, t, ic, tint, who, api, go, say, dlg, ask, secret, inp, history, ago, dayOf },
+  here: () => S.open && S.at === "skills",
+});
 const PAGE = {
+  skills: () => SKILLS.page(),
   home() {
     const m = all(),
       wk = m.filter((n) => n.d > D0 - 7).length,
@@ -2526,6 +2533,7 @@ const NAV = [
   ["time", "time", "Timeline"],
   ["flow", "flow", "Flow"],
   ["llms", "ai", "LLMs"],
+  ["skills", "star", "Skills"],
   ["copies", "copy", "Copies"],
   ["options", "cog", "Settings"],
 ];
@@ -2573,7 +2581,7 @@ function draw() {
         .map((n) => go(n, "lg"))
         .join(
           "",
-        )}<button class="nb more ${["flow", "llms", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${nb(`data-do="show" aria-pressed="${S.show}"`, "screen", S.show ? "Presenting" : "Present", "lg " + (S.show ? "lit" : ""))}${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
+        )}<button class="nb more ${["flow", "llms", "skills", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${nb(`data-do="show" aria-pressed="${S.show}"`, "screen", S.show ? "Presenting" : "Present", "lg " + (S.show ? "lit" : ""))}${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
     : door();
   if (S.open) {
     if (ROOMS.includes(S.at)) refresh();

@@ -20,15 +20,15 @@ type Answer = Result<String, String>;
 
 const RESULTS: usize = 5;
 const EXCERPT: usize = 160;
-const READ_BYTES: usize = 8000;
+pub(crate) const READ_BYTES: usize = 8000;
 const ROWS: usize = 20;
 
 pub struct Service {
-    vault: Vault,
-    store: Store,
+    pub(crate) vault: Vault,
+    pub(crate) store: Store,
     random: Random,
     /// Something was forgotten and is still written in this device's files.
-    erase: bool,
+    pub(crate) erase: bool,
     /// What the notes of an import are called here, for those that cite them.
     imported: HashMap<Id, Id>,
     pub problems: Vec<String>,
@@ -47,7 +47,7 @@ fn project_name(project: &str) -> Json {
     project.chars().skip(extra).collect::<String>().into()
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -63,7 +63,7 @@ impl Service {
         let mut problems = opened.problems;
         let events = decode(opened.records, &mut problems);
         let wrote = |(v, e): &(VersionId, Event)| match e.body {
-            Body::Put { id, .. } if v.device == vault.device() => Some(id),
+            Body::Put { id, .. } | Body::Skill { id, .. } if v.device == vault.device() => Some(id),
             _ => None,
         };
         let mine: Vec<Id> = events.iter().filter_map(wrote).collect();
@@ -87,8 +87,13 @@ impl Service {
         let (store, now) = (&self.store, now());
         let result = self.vault.compact(|data| {
             let event = std::str::from_utf8(data).ok().and_then(|s| Event::decode(s).ok());
-            // What is not understood is kept.
-            let Some(Event { at, body: Body::Put { id, note, .. }, .. }) = event else { return true };
+            let (at, id, note) = match event {
+                Some(Event { at, body: Body::Put { id, note, .. }, .. }) => (at, id, note),
+                Some(Event { body: Body::Skill { id, .. }, .. }) => return !store.is_forgotten(&id),
+                Some(Event { clock, body: Body::Use(u), .. }) => return store.skills.is_current_use(clock, &u),
+                // What is not understood is kept.
+                _ => return true,
+            };
             let earlier = record::is_session(&note) && !store.is_current(&id, at, &note);
             !store.is_forgotten(&id) && !is_spent(&note, now) && !earlier
         });
@@ -145,6 +150,9 @@ impl Service {
     }
 
     pub fn answer(&mut self, access: &Access, request: &Json) -> Answer {
+        if let Some(answer) = self.about_skills(access, request) {
+            return answer;
+        }
         match request.get("op").and_then(Json::str).unwrap_or("") {
             "remember" => self.remember(access, request),
             // Some AIs search for nothing to see what there is.
@@ -168,7 +176,7 @@ impl Service {
         }
     }
 
-    fn write(&mut self, events: Vec<Event>) -> Result<(), String> {
+    pub(crate) fn write(&mut self, events: Vec<Event>) -> Result<(), String> {
         let records: Vec<Vec<u8>> = events.iter().map(|e| e.encode().into_bytes()).collect();
         // First on disk, only then in memory.
         let first = self.vault.append(&records).map_err(|e| format!("not saved: {e}"))?;
@@ -178,7 +186,7 @@ impl Service {
         Ok(())
     }
 
-    fn fresh(&self) -> Result<Id, String> {
+    pub(crate) fn fresh(&self) -> Result<Id, String> {
         let mut id = [0; 10];
         (self.random)(&mut id).map_err(|e| e.to_string())?;
         Ok(Id(id))
@@ -691,6 +699,10 @@ impl Service {
         if self.store.conflicts() > 0 {
             let _ = write!(out, ", {} in conflict", self.store.conflicts());
         }
+        match self.store.skills.waiting().count() {
+            0 => {}
+            n => drop(write!(out, "\nskills proposed by AIs: {n}, see: paios skills")),
+        }
         for p in &self.problems {
             let _ = write!(out, "\nwarning: {p}");
         }
@@ -699,7 +711,7 @@ impl Service {
 }
 
 /// Turns records into events, on every processor.
-fn decode(records: Vec<Record>, problems: &mut Vec<String>) -> Vec<(VersionId, Event)> {
+pub(crate) fn decode(records: Vec<Record>, problems: &mut Vec<String>) -> Vec<(VersionId, Event)> {
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
     let size = records.len().div_ceil(workers).max(500);
     let decoded: Vec<_> = std::thread::scope(|scope| {
@@ -723,7 +735,7 @@ fn decode(records: Vec<Record>, problems: &mut Vec<String>) -> Vec<(VersionId, E
 /// Whether a record is a version of one of these notes.
 pub fn is_of(data: &[u8], ids: &HashSet<Id>) -> bool {
     let event = std::str::from_utf8(data).ok().and_then(|s| Event::decode(s).ok());
-    matches!(event, Some(Event { body: Body::Put { id, .. }, .. }) if ids.contains(&id))
+    matches!(event, Some(Event { body: Body::Put { id, .. } | Body::Skill { id, .. }, .. }) if ids.contains(&id))
 }
 
 /// Date, space and text of a result, in one line.
@@ -752,11 +764,11 @@ fn data(note: &Note) -> String {
     note.data.iter().map(|(k, v)| format!(" {k}={}", plain(v))).collect()
 }
 
-fn need<'a>(r: &'a Json, k: &str) -> Result<&'a str, String> {
+pub(crate) fn need<'a>(r: &'a Json, k: &str) -> Result<&'a str, String> {
     r.get(k).and_then(Json::str).filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("missing {k}"))
 }
 
-fn number(r: &Json, k: &str) -> Result<Option<usize>, String> {
+pub(crate) fn number(r: &Json, k: &str) -> Result<Option<usize>, String> {
     match r.get(k) {
         None => Ok(None),
         Some(v) => v.int().map(|n| Some(n as usize)).ok_or_else(|| format!("bad {k}")),
@@ -764,7 +776,7 @@ fn number(r: &Json, k: &str) -> Result<Option<usize>, String> {
 }
 
 /// A single text counts as a list of one.
-fn list(r: &Json, k: &str) -> Result<Vec<String>, String> {
+pub(crate) fn list(r: &Json, k: &str) -> Result<Vec<String>, String> {
     let all = match r.get(k) {
         None => Some(Vec::new()),
         Some(Json::Str(s)) => Some(vec![s.clone()]),

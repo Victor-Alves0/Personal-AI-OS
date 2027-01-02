@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.8** · January 2, 2027 · Stages 1 to 5, 7 and 8 built
+**Version 0.9** · January 2, 2027 · Stages 1 to 5 and 7 to 9 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -162,6 +162,30 @@ It is made of **ordinary notes in the folder `profile`**. An AI saves there with
 - **Permissions hold.** An AI limited to other spaces receives nothing, unless `profile` is among them, and one that only reads cannot add to it. Private notes are never told, even while released.
 - **AIs without `paios hook`** are asked, in the instructions of the bridge, to `query` the folder once at the start.
 - It depends on the same settings as the sessions: `--no-sessions` leaves out both, while `paios config sessions off` keeps the profile. An AI connected before this existed must be connected again to receive it after the conversation is shortened.
+
+### Skills
+
+A [skill](https://agentskills.io/specification) is a folder with a `SKILL.md`, and sometimes scripts and other files, that teaches an AI to do something. The vault keeps each one once, encrypted, with its versions, and every copy carries it. They are apart from the notes: no search, export or summary of a session finds them.
+
+**How each AI gets one.** An AI that looks in a folder receives real files there. It already knows how to read only names and descriptions until one is needed, it can run the scripts, and it works with the vault closed. The others ask the bridge, which costs them nothing until they do: `search` in the space `skills`, then `read` of `skill:NAME`. There is no tool for it.
+
+| AI | Folder that `paios` writes | Source |
+|---|---|---|
+| Claude Code | `~/.claude/skills` | [Documentation](https://code.claude.com/docs/en/skills) |
+| Codex | `~/.codex/skills`. It now recommends `~/.agents/skills`, and still reads this one | [Documentation](https://learn.chatgpt.com/docs/build-skills), and its source |
+| Gemini CLI | `~/.gemini/skills` | [Documentation](https://geminicli.com/docs/cli/skills/) |
+| Antigravity | `~/.gemini/config/skills` | [Documentation](https://antigravity.google/docs/skills) |
+| DeepSeek Harness | `~/.dsh/skills` | [Documentation](https://github.com/deepseek-ai/deepseek-harness/blob/main/docs/subsystems/skills.md) |
+| Any other | None: the bridge | |
+
+Codex, Gemini CLI, Antigravity and DeepSeek Harness all read `~/.agents/skills`, so nothing is written there: the person could not choose for each. The terminal of Antigravity also reads the folder of Gemini CLI.
+
+- **Only the person decides.** Adding, changing or turning on takes the password, because an AI that runs commands passes for the person. What an AI saves as a skill waits, in no AI, until `paios skill accept`. Turning off and removing take no password.
+- **Which AIs.** A new skill is on in every connected AI, and in those connected later, except the ones limited to some spaces. The choice is in the vault, so another computer places the same ones.
+- **Only what `paios` wrote is changed.** It remembers each file it wrote. One that was edited since is left as it is, and the person chooses between keeping that (`pull`) and the one in the vault (`push`). A skill of the same name that the person already had is not touched either. What `push` replaces goes to `skills-replaced`, beside the folder.
+- **When the vault closes, the files stay**, because an AI would lose a skill in the middle of its work, and erasing a file does not clean the disk. A skill that is off in every AI exists only encrypted.
+- **Before accepting**, the person sees the number of files, the programs, commands that run by themselves, tools it wants to use without asking, hidden characters and what looks like a password. This says what is inside, not whether it is good. Nothing in a skill is ever run by `paios`, not even from a git address.
+- **Refused:** links, special files, paths that leave the folder, names that Windows reserves or that differ only in case, more than 500 files or 8 MB, and a `SKILL.md` over 256 KB.
 
 ### The screens
 
@@ -331,6 +355,9 @@ flowchart LR
 | Password typed to an AI, in the record of the session | Limited | Hidden if it looks like one. `paios config sessions off` records nothing |
 | AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
+| Malicious skill from outside | Limited | What it contains is shown, and only the password accepts it. **Nobody checks whether it is good**: once on, the AI follows it and may run its programs |
+| AI that tries to give a skill to the others | Limited | It can only propose. **One that runs commands can write in the folders of the others by itself**, as it could without `paios`. A change in a skill that `paios` wrote is noticed |
+| Skill that is on, read from the disk | **No** | It is a file like any other, also with the vault closed. The folder of Linux and macOS is closed to other accounts |
 | Forgotten password | Yes, with the recovery key | Kept on paper by the person. Without it there is no back door |
 | Recovery key found by someone | **No** | With a copy of the vault, it opens everything. `paios recovery` makes another |
 | The AI provider | **No** | What an AI reads goes to whoever runs it |
@@ -364,6 +391,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D18 | Profile as ordinary notes in a reserved folder | A settings file; a new tool; marked by tags | Permissions by space, history, copies and screens already work, and it costs nothing in the tools | People need approval before an AI adds to it |
 | D19 | Small loss by age; repeated notes only proposed | Counting readings; strong forgetting; joining by itself | Nothing is lost, and nothing is written when reading ([study 007](../research/007-lethe.md)) | Old notes still get in the way |
 | D20 | Password window as a page, in the person's browser | Dialogs of each system; a window of our own | One way for the three systems, with the protections that the screens already had | The systems offer a prompt that other programs cannot imitate |
+| D21 | Skills as real files in the folder of each AI, and through the bridge for the others | Only the bridge; links to one folder; the folder that several AIs share | Works as each AI expects, with scripts and with the vault closed, and the person chooses for each | One AI stops reading its own folder |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.
@@ -394,3 +422,4 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | **6. Search by meaning** | Measured gain over the word search | Next; measured, not built |
 | **7. Interface** | Everything the terminal does with notes, AIs and copies, on computers and small screens | Done; to be refined |
 | **8. Sessions** | A session in one AI goes on in another, without asking for it | Done for four programs |
+| **9. Skills** | A skill kept once is used by two different AIs | Done; seen by the real Claude Code and Codex |

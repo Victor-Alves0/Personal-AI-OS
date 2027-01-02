@@ -8,6 +8,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "skills/mod.rs"]
+mod skills;
+
 /// A computer, and where it finds the programs for remote copies.
 struct Home(PathBuf, Option<PathBuf>);
 
@@ -38,9 +41,15 @@ impl Home {
         c.env("PATH", std::env::join_paths(path.iter().flatten()).unwrap());
         // Nor their screen: a connection from another computer has none.
         c.env("SSH_CONNECTION", "tests");
-        for v in
-            ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "BROWSER"]
-        {
+        for v in [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "DSH_HOME",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "BROWSER",
+        ] {
             c.env_remove(v);
         }
         for v in ["HOME", "USERPROFILE", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"] {

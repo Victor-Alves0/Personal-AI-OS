@@ -2,7 +2,9 @@
 //! a new event.
 
 use crate::json::{Json, object};
+use crate::skill::{self, Skill, Use};
 use crate::{Result, invalid};
+use std::sync::Arc;
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
@@ -100,6 +102,16 @@ pub enum Body {
     },
     /// The most recent one for each name wins.
     Folder(Folder),
+    /// Creates a skill, or replaces the versions in `replaces`.
+    Skill {
+        id: Id,
+        replaces: Vec<VersionId>,
+        /// An AI proposed it, and the person did not accept it yet.
+        waiting: bool,
+        skill: Arc<Skill>,
+    },
+    /// Which AIs have a skill. The most recent one for each name wins.
+    Use(Use),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +158,23 @@ impl Event {
                     put("gone", true.into());
                 }
             }
+            Body::Skill { id, replaces, waiting, skill } => {
+                put("skill", id.text().into());
+                if !replaces.is_empty() {
+                    put("replaces", Json::Arr(replaces.iter().map(|v| v.text().into()).collect()));
+                }
+                if *waiting {
+                    put("waiting", true.into());
+                }
+                put("files", skill::files_json(skill.files()));
+            }
+            Body::Use(u) => {
+                put("use", u.name.as_str().into());
+                put("ais", Json::Obj(u.ais.iter().map(|(ai, on)| (ai.clone(), (*on).into())).collect()));
+                if u.rest {
+                    put("rest", true.into());
+                }
+            }
         }
         Json::Obj(f).to_string()
     }
@@ -162,17 +191,18 @@ impl Event {
         } else if let Some(id) = id("put") {
             known.extend(["put", "replaces"]);
             known.extend(NOTE_FIELDS);
-            let replaces = match j.get("replaces") {
-                None => Vec::new(),
-                Some(v) => {
-                    let list = v.arr().unwrap_or(&[]).iter().map(|v| v.str().and_then(VersionId::parse));
-                    match list.collect::<Option<Vec<_>>>() {
-                        Some(list) if !list.is_empty() => list,
-                        _ => return invalid("bad list of replaced versions"),
-                    }
-                }
-            };
-            Body::Put { id, replaces, note: note_from(&j)? }
+            Body::Put { id, replaces: replaced(&j)?, note: note_from(&j)? }
+        } else if let Some(id) = id("skill") {
+            known.extend(["skill", "replaces", "waiting", "files"]);
+            let waiting = j.get("waiting").and_then(Json::bool).unwrap_or(false);
+            let skill = Arc::new(Skill::new(skill::files_from(j.get("files"))?)?);
+            Body::Skill { id, replaces: replaced(&j)?, waiting, skill }
+        } else if let Some(name) = j.get("use").and_then(Json::str) {
+            known.extend(["use", "ais", "rest"]);
+            let ais = j.get("ais").and_then(Json::obj).unwrap_or(&[]);
+            let ais = ais.iter().map(|(ai, on)| Some((ai.clone(), on.bool()?))).collect::<Option<_>>();
+            let Some(ais) = ais else { return invalid("bad list of AIs") };
+            Body::Use(Use { name: name.into(), ais, rest: j.get("rest").and_then(Json::bool).unwrap_or(false) })
         } else if let Some(name) = j.get("folder").and_then(Json::str) {
             known.extend(["folder", "icon", "color", "gone"]);
             let text = |k| j.get(k).and_then(Json::str).unwrap_or("").to_string();
@@ -188,6 +218,15 @@ impl Event {
             (Some(clock), Some(at), Some(by)) => Ok(Event { clock, at, by: by.into(), body }),
             _ => invalid("incomplete event"),
         }
+    }
+}
+
+fn replaced(j: &Json) -> Result<Vec<VersionId>> {
+    let Some(v) = j.get("replaces") else { return Ok(Vec::new()) };
+    let list = v.arr().unwrap_or(&[]).iter().map(|v| v.str().and_then(VersionId::parse));
+    match list.collect::<Option<Vec<_>>>() {
+        Some(list) if !list.is_empty() => Ok(list),
+        _ => invalid("bad list of replaced versions"),
     }
 }
 
@@ -277,12 +316,18 @@ mod tests {
         };
         let folder = Folder { name: "work/x".into(), icon: "bag".into(), color: "#3db4ff".into(), gone: false };
         let replaces = vec![VersionId { device: u64::MAX, seq: 3 }];
+        let text = b"---\nname: a\ndescription: b\n---\n".to_vec();
+        let files = vec![("SKILL.md".to_string(), text), ("x/b.bin".into(), vec![0, 255, 7])];
+        let skill = Arc::new(Skill::new(files).unwrap());
         for body in [
-            Body::Put { id, replaces, note },
+            Body::Put { id, replaces: replaces.clone(), note },
             Body::Put { id, replaces: vec![], note: Note { text: "x".into(), ..Note::default() } },
             Body::Forget { id, everywhere: false },
             Body::Forget { id, everywhere: true },
             Body::Folder(folder.clone()),
+            Body::Skill { id, replaces: replaces.clone(), waiting: false, skill: skill.clone() },
+            Body::Skill { id, replaces: vec![], waiting: true, skill },
+            Body::Use(Use { name: "a".into(), ais: [("x".into(), true), ("y".into(), false)].into(), rest: true }),
             Body::Folder(Folder { gone: true, icon: String::new(), color: String::new(), ..folder }),
         ] {
             let e = Event { clock: 4, at: 5, by: "me".into(), body };

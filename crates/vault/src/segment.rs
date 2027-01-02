@@ -1,6 +1,7 @@
 //! One log file: a header line and one encrypted record per line.
 
-use crate::{Random, base64, files};
+use crate::{Random, files};
+use paios_core::base64;
 use paios_core::json::Json;
 use paios_crypto::{self as crypto, Key, SALT, TAG};
 use std::fs::File;

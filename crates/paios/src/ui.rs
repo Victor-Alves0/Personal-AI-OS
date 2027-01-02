@@ -13,7 +13,7 @@ use crate::remote::{self, Trouble};
 use crate::session::{self, Client};
 use crate::settings::Settings;
 use crate::window::Window;
-use crate::{Fail, LOCKED_HINT, Place, connect};
+use crate::{Fail, LOCKED_HINT, Place, connect, skills};
 use paios_core::Access;
 use paios_core::json::{Json, object};
 use paios_crypto::{PasswordCost, wipe};
@@ -26,10 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Everything the page needs. Nothing comes from the internet.
-const FILES: [(&str, &str, &[u8]); 9] = [
+const FILES: [(&str, &str, &[u8]); 10] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../ui/app.css")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
+    ("/skills.js", "text/javascript; charset=utf-8", include_bytes!("../ui/skills.js")),
     ("/window.html", "text/html; charset=utf-8", include_bytes!("../ui/window.html")),
     ("/window.js", "text/javascript; charset=utf-8", include_bytes!("../ui/window.js")),
     ("/languages.js", "text/javascript; charset=utf-8", include_bytes!("../ui/languages.js")),
@@ -47,8 +48,20 @@ Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-or
 Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n";
 
 /// What goes to the vault's process as it came.
-const PASSED: [&str; 10] =
-    ["notes", "revisions", "folder", "remember", "forget", "revert", "allow", "reveal", "hide", "look"];
+const PASSED: [&str; 12] = [
+    "skills",
+    "skill",
+    "notes",
+    "revisions",
+    "folder",
+    "remember",
+    "forget",
+    "revert",
+    "allow",
+    "reveal",
+    "hide",
+    "look",
+];
 
 /// An open page asks something at least once a minute.
 const ALONE: Duration = Duration::from_secs(300);
@@ -71,6 +84,8 @@ pub struct Ui {
     /// the connection that gave the password.
     vault: Mutex<Option<Client>>,
     busy: AtomicUsize,
+    /// Skills outside the vault, which the person is looking at.
+    shelf: Mutex<skills::Shelf>,
 }
 
 pub fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -131,6 +146,7 @@ pub fn begin(place: Place, window: Option<Window>) -> Result<(Arc<Ui>, String), 
         heard: Mutex::new(now),
         vault: Mutex::default(),
         busy: AtomicUsize::new(0),
+        shelf: Mutex::default(),
     });
     let all = ui.clone();
     std::thread::spawn(move || {
@@ -419,6 +435,7 @@ impl Ui {
                 s.save(&dir)?;
                 done()
             }
+            "skill-find" | "skill-read" | "skill-add" => Ok(skills::page(place, &mut guard(&self.shelf), r)?),
             "ai" => self.ai(r),
             "disconnect" => Ok(connect::remove(text(r, "name")?, place)?.into()),
             other => Err(No::Said(format!("unknown operation {other}"))),

@@ -70,8 +70,10 @@ pub fn connect(mut a: Args, place: &Place) -> Result<String, Fail> {
         out.push(describe(&access));
         out.push(configure(&name, place, found.contains(&name.as_str()), sessions)?);
     }
-    if place.client().is_err() {
-        out.push(LOCKED_HINT.into());
+    match place.client() {
+        // Gives it the skills it should have.
+        Ok(mut c) => drop(c.ask("skills", vec![])),
+        Err(_) => out.push(LOCKED_HINT.into()),
     }
     Ok(out.join("\n"))
 }
@@ -137,10 +139,12 @@ pub fn disconnect(mut a: Args, place: &Place) -> Result<String, Fail> {
 pub fn remove(name: &str, place: &Place) -> Result<String, Fail> {
     let was = Clients::load(&place.private()?)?.remove(name)?;
     hooks::set(name, None)?;
+    let left = crate::skills::desk::withdraw(&place.private()?, name)?;
     let removed = known(name).and_then(|(ai, _, remove)| program(ai, remove));
     match (was, removed) {
         (false, r) if !matches!(r, Some((true, _))) => Err(Fail::Other(format!("{name} was not connected"))),
-        _ => Ok(format!("{name} disconnected")),
+        _ if left.is_empty() => Ok(format!("{name} disconnected")),
+        _ => Ok(format!("{name} disconnected. These skills were changed there, and stay: {}", left.join(", "))),
     }
 }
 
