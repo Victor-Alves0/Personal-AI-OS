@@ -124,13 +124,14 @@ impl Place {
         !matches!(self.kind(), Kind::Folder)
     }
 
-    /// The least time between two updates that nobody asked for.
-    pub fn interval(&self) -> Duration {
-        Duration::from_secs(match self.kind() {
-            Kind::Folder => 0,
-            Kind::Rclone(_) => 600,
-            Kind::Git(_) => 86400,
-        })
+    /// The least time between two updates that nobody asked for, if the person
+    /// did not choose it.
+    pub fn interval(&self) -> &'static str {
+        match self.kind() {
+            Kind::Folder => "",
+            Kind::Rclone(_) => "10m",
+            Kind::Git(_) => "30m",
+        }
     }
 
     /// Refuses addresses that cannot work or that would keep a secret here.
@@ -148,7 +149,7 @@ impl Place {
         }
         let user = address.split_once("://").filter(|(p, _)| p.starts_with("http")).map(|(_, r)| r);
         if user.is_some_and(|r| r.split('/').next().is_some_and(|host| host.contains('@'))) {
-            return Err("leave the password out of the address, git keeps it: gh auth setup-git".into());
+            return Err("leave the password out of the address, git keeps it, or use github:NAME".into());
         }
         Ok(())
     }
@@ -267,6 +268,10 @@ impl Place {
         ] {
             c.args(["-c", setting]);
         }
+        // The account of `gh`, if nothing else in the person's settings has one.
+        if self.0.starts_with("git:https://github.com/") {
+            c.args(["-c", "credential.https://github.com.helper=!gh auth git-credential"]);
+        }
         let none = self.base(dir).join("none");
         c.arg("-c").arg(format!("core.hooksPath={}", none.display()));
         c.arg("--git-dir").arg(self.base(dir).join("git"));
@@ -348,6 +353,16 @@ fn rclone(verb: &str) -> Command {
     c.args([verb, "-q", "--contimeout=15s", "--timeout=60s", "--retries=2", "--low-level-retries=3"]);
     c.env("RCLONE_ASK_PASSWORD", "false");
     c
+}
+
+/// The names that `rclone config` created.
+pub fn clouds() -> Result<Vec<String>> {
+    let mut c = Command::new("rclone");
+    c.arg("listremotes").env("RCLONE_ASK_PASSWORD", "false");
+    match run(c)? {
+        (0, out, _) => Ok(out.lines().map(|l| l.trim_end_matches(':').into()).collect()),
+        (_, _, e) => Err(Trouble::Away(e)),
+    }
 }
 
 /// Whether anybody can read it: asks without any of the person's accounts.

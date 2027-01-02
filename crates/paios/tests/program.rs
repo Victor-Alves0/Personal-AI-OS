@@ -536,6 +536,13 @@ fn meet_in(place: &str, tool: &std::path::Path, name: &str) {
     assert!(a.ok("copies", "").contains("no copies yet"));
 }
 
+fn find_file(d: &std::path::Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find_map(|p| match p.is_dir() {
+        true => find_file(&p, name),
+        false => p.ends_with(name).then_some(p),
+    })
+}
+
 fn find(tool: &str) -> Option<PathBuf> {
     let name = if cfg!(windows) { format!("{tool}.exe") } else { tool.into() };
     std::env::split_paths(&std::env::var_os("PATH")?).find(|d| d.join(&name).exists())
@@ -558,6 +565,24 @@ fn a_private_repository() {
     assert_eq!(run(&["--git-dir", bare, "rev-list", "--count", "main"]).trim(), "1");
     let author = run(&["--git-dir", bare, "log", "-1", "--format=%an %ae %cn %ce", "main"]);
     assert_eq!(author.trim(), "paios paios paios paios");
+
+    // How often is up to the person, except for folders, and goes away with the copy.
+    let mut t = Home::new("git-every");
+    t.1 = Some(git.clone());
+    run(&["init", "-q", "--bare", "other"]);
+    let place = format!("git:{}", base.0.join("other").display());
+    assert!(t.run(&["copy", &place, "--every", "1m"], "").2.contains("10m or more"));
+    assert_eq!(t.ok("copies", ""), "no copies yet, see: paios copy");
+    for time in ["2h", "never"] {
+        assert_eq!(t.run(&["copy", &place, "--every", time], "").0, 0);
+        let kept = std::fs::read_to_string(find_file(&t.0, "settings.json").unwrap()).unwrap();
+        assert!(kept.contains(&format!(r#"":"{time}"}}"#)), "{kept}");
+    }
+    t.run(&["copy", &place, "--off"], "");
+    assert!(std::fs::read_to_string(find_file(&t.0, "settings.json").unwrap()).unwrap().contains(r#""every":{}"#));
+    let folder = base.0.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(t.run(&["copy", folder.to_str().unwrap(), "--every", "1h"], "").2.contains("updated at once"));
 
     // A repository with something else is never written over.
     run(&["init", "-q", "-b", "main", "work"]);
@@ -1148,12 +1173,6 @@ fn old_and_repeated_notes() {
 
 #[test]
 fn very_old_notes_are_erased_after_a_notice() {
-    fn find(d: &std::path::Path, name: &str) -> Option<PathBuf> {
-        std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()).find_map(|p| match p.is_dir() {
-            true => find(&p, name),
-            false => p.ends_with(name).then_some(p),
-        })
-    }
     let h = Home::new("erase");
     h.unlock();
     let all = [
@@ -1196,7 +1215,7 @@ fn very_old_notes_are_erased_after_a_notice() {
     h.unlock();
     let began = Instant::now();
     let waiting = loop {
-        if let Some(p) = find(&h.0, "old.json") {
+        if let Some(p) = find_file(&h.0, "old.json") {
             break p;
         }
         assert!(began.elapsed() < Duration::from_secs(20), "not announced");

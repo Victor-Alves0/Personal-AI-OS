@@ -298,9 +298,11 @@ The folder is checked when the vault opens, 20 seconds after something is saved,
 | | `rclone:REMOTE:PATH` | `git:ADDRESS` |
 |---|---|---|
 | For | Google Drive, Dropbox, OneDrive, S3, WebDAV, SFTP and others | A private repository, on GitHub or elsewhere |
-| When | At opening, every 10 minutes, and when closing if something changed | At opening, once a day, and when closing if something changed |
+| When | At opening, every 10 minutes, and when closing if something changed | At opening, every 30 minutes, and when closing if something changed |
 | What is sent | Only the files that changed, and nothing else there is touched | The same, as a single commit that replaces the one before |
 
+- **How often is up to the person**, from 10 minutes to only when opening and closing (`--every`). The vault looks every 10 minutes at most, so less would not be kept.
+- **`github:NAME`** is a private repository of that name in the account of `gh`, which is asked to create it if there is none. `git` uses that account for this copy only, and the settings of the person are not changed. The screen signs in by showing the code that `gh` gives, and never sees a password.
 - The accounts stay with those programs, and an address with a password in it is refused.
 - A repository that anybody can read is refused, and so is one with other things in it. The check for public ones works for GitHub and any other `https` address.
 - There is one commit because a history would keep what was forgotten. GitHub may still hold replaced commits for a while, out of sight and encrypted. Versions are in the copy itself.

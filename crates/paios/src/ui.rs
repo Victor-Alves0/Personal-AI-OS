@@ -406,12 +406,13 @@ impl Ui {
                 self.paper(key)
             }
             "bring" => {
-                let copy = self.destination(r)?;
-                let restored = crate::bring(place, copy, None)?;
+                let copy = self.destination(r, false)?;
+                let day = r.get("at").and_then(Json::str).filter(|d| !d.is_empty());
+                let restored = crate::bring(place, copy, day)?;
                 Ok(object([("code", restored.code.map_or(Json::Null, Json::Str))]))
             }
             "copy" => {
-                let copy = crate::add_copy(place, self.destination(r)?)?;
+                let copy = crate::add_copy(place, self.destination(r, true)?)?;
                 // Filled in the background: the first time may take long.
                 let other = place.client();
                 std::thread::spawn(move || other.map(|mut c| c.ask("sync", vec![])));
@@ -421,6 +422,17 @@ impl Ui {
                 crate::remove_copy(place, remote::Place(text(r, "place")?.into()))?;
                 done()
             }
+            "every" => {
+                let dir = place.private()?;
+                let mut s = Settings::load(&dir)?;
+                s.set_every(&remote::Place(text(r, "place")?.into()), text(r, "time")?)?;
+                s.save(&dir)?;
+                done()
+            }
+            "github" => Ok(crate::github::state()?),
+            "signin" => Ok(crate::github::sign_in()?),
+            // None, also if the program is missing: the screen says how to get it.
+            "clouds" => Ok(Json::Arr(remote::clouds().unwrap_or_default().into_iter().map(Json::Str).collect())),
             "sync" => Ok(place.client()?.ask("sync", vec![])?.into()),
             "settings" => {
                 let dir = place.private()?;
@@ -450,8 +462,8 @@ impl Ui {
         }
     }
 
-    fn destination(&self, r: &Json) -> Result<remote::Place, No> {
-        let place = remote::Place(text(r, "place")?.trim().into());
+    fn destination(&self, r: &Json, create: bool) -> Result<remote::Place, No> {
+        let place = crate::github::place(remote::Place(text(r, "place")?.trim().into()), create)?;
         place.check()?;
         Ok(place)
     }
@@ -505,6 +517,7 @@ impl Ui {
             s.copies.iter().flat_map(|c| paios_vault::versions(&c.folder(&dir)).unwrap_or_default()).collect();
         days.sort();
         days.dedup();
+        let every = Json::Arr(s.copies.iter().map(|c| s.every(c).into()).collect());
         let copies: Vec<String> = s.copies.iter().map(|c| c.0.clone()).collect();
         Ok(object([
             ("vault", true.into()),
@@ -522,6 +535,7 @@ impl Ui {
             ("language", s.language.into()),
             ("ais", Json::Arr(ais.collect())),
             ("copies", texts(&copies)),
+            ("every", every),
             ("days", texts(&days)),
             version,
         ]))

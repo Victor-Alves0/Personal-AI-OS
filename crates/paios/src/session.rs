@@ -6,7 +6,7 @@ use crate::record::{self, Live};
 use crate::remote::{Place, Trouble, hurry};
 use crate::secrets::{self, Secrets};
 use crate::service::{Service, envelope, is_of};
-use crate::settings::{NEVER, Settings};
+use crate::settings::{NEVER, Settings, limit};
 use crate::skills::Skills;
 use paios_core::json::{Json, object};
 use paios_core::{Access, Id};
@@ -140,7 +140,11 @@ impl Session {
         found.extend(sealed.and_then(|()| self.copier.check().map_err(|e| e.to_string())).err());
         let settings = Settings::load(&self.dir);
         let retention = settings.as_ref().ok().and_then(|s| s.retention().ok()).unwrap_or(Retention::DEFAULT);
-        let folders = settings.map(|s| s.copies).unwrap_or_default();
+        let every = |place: &Place| {
+            let time = settings.as_ref().ok().map_or(place.interval(), |s| s.every(place));
+            limit(time).unwrap_or(Duration::ZERO)
+        };
+        let folders = settings.as_ref().map(|s| s.copies.clone()).unwrap_or_default();
         if let Some(s) = guard(&self.service).as_ref() {
             state.erased = s.erased();
         }
@@ -154,7 +158,7 @@ impl Session {
                 let due = match (state.remotes.get(&place), why) {
                     (None, _) => true,
                     (Some((_, done)), Why::Closing) => *done != changes,
-                    (Some((at, _)), _) => at.elapsed() >= place.interval(),
+                    (Some((at, _)), _) => at.elapsed() >= every(&place),
                 };
                 if !due {
                     last.extend(state.last.iter().find(|(p, _)| *p == place).cloned());
