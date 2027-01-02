@@ -2,6 +2,17 @@
 
 What people notice in each version, in the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- The origin of each note: an AI says whether the person said it, or it was seen in files, concluded, or read on the web. What came from outside is marked `[outside]` in the search, in the lists and in the profile, and stays marked when an AI edits it, joins it or makes another note from it. `--origin` says it in `paios remember`, and filters `search` and `query`. It is what the AI says, not proof.
+
+### Changed
+
+- **Update `paios` in all your computers.** Version 0.1.0 does not show a note that has an origin: it warns about the record and keeps it. If a note was edited with an origin, 0.1.0 still shows the text from before.
+- `paios import` marks notes as imported, from outside, when the file says neither who wrote them (`by`) nor their `origin`. What `paios export` writes says who, and comes back as it was.
+
 ## [0.1.0] - 2027-01-02
 
 The first version. The code has had no independent security review, so keep another copy of what matters.

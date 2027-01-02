@@ -106,7 +106,8 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 
 ```json
 {"clock":7,"at":1798761600,"by":"owner","put":"<id>","replaces":["<device>-<n>"],
- "text":"…","space":"…","tags":["…"],"data":{"amount":12.5},"until":1830297600,"private":true,"from":["<id>"]}
+ "text":"…","space":"…","tags":["…"],"data":{"amount":12.5},"until":1830297600,"private":true,"from":["<id>"],
+ "origin":"inferred","outside":true}
 {"clock":8,"at":1798761700,"by":"owner","forget":"<id>","everywhere":true}
 {"clock":9,"at":1798761800,"by":"owner","folder":"work/house","icon":"house","color":"#3db4ff"}
 {"clock":10,"at":1798761900,"by":"owner","skill":"<id>","replaces":["<device>-<n>"],"waiting":true,
@@ -119,6 +120,8 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 - `replaces`: the versions this one takes the place of. Two versions that do not replace each other are a **conflict**, and both are kept.
 - `space`: the folder. `/` separates folders inside folders, and permission for one includes those inside it.
 - `from`: the notes that led to this one.
+- `origin`: where the content came from, as the author in `by` says: `person`, `observed`, `inferred`, `web` or `imported`. Fixed codes, in every language. Without it, not stated. It is not proof.
+- `outside`: an AI made this version from a note that was outside content, by replacing it or through `from`. Left out if `origin` is already `web` or `imported`. Whoever writes it decides it, from the notes as they are then, because they may be erased later.
 - `folder`: the look of a folder; the last one wins. With `gone`, an empty folder is removed. Folders need no record to exist.
 - `forget` is final, and wins over edits made elsewhere. With `everywhere`, the note must leave the files set aside too.
 - `skill`: a whole skill, whose name and description are in the header of `SKILL.md`. With `waiting`, an AI proposed it and the person has not accepted it. `replaces` and `forget` work as for notes. At most 8 MB and 500 files, so that it fits in one record.
@@ -130,6 +133,7 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 - `mark`: how the person wants the note with this identifier to be treated: `pinned` never counts as old, and `locked` takes no change. The last one wins.
 - `used`: what an AI did with the secret of this name, in `what` and `result`. Kept for 90 days.
 - A record with an unknown field or of an unknown kind is reported and skipped, never rewritten. A program from before the skills opens the vault and keeps them.
+- **`origin` and `outside` are newer than `paios` 0.1.0.** That version refuses a record that has them: it opens the vault, warns about each one, keeps it, and **does not show the note**. If the record was an edit, it shows the version before, and editing that one there makes a conflict. It cannot forget a note that it does not see. Records without these fields are the same as before, in both directions. So every computer should have the newer program.
 
 ## Reading after an accident
 

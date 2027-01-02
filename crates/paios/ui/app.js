@@ -261,6 +261,8 @@ async function load() {
           p: !!j.private,
           h: { length: Math.max(0, (j.v || 1) - 1) },
           from: j.from,
+          o: j.origin,
+          out: !!j.outside,
           data,
           until: j.until,
           end: j.erase,
@@ -400,6 +402,28 @@ function redraw() {
 }
 /* Who wrote it */
 const who = (b) => (b === "owner" ? t("You") : NAMES[b] || b);
+
+/* Where it came from, as its author says. */
+const ORIGIN = {
+  person: "Said by the person",
+  observed: "Seen in files or commands",
+  inferred: "Concluded by the AI",
+  web: "Web or other outside content",
+  imported: "Imported from a file",
+};
+const origin = (n) => {
+  const said = Object.hasOwn(ORIGIN, n.o || "") && t(ORIGIN[n.o]),
+    pill = (x, hot) => `<span class="pill${hot ? " hot" : ""}">${esc(x)}</span>`;
+  return (
+    (n.out ? pill(t("Outside content"), 1) : "") +
+    (said
+      ? pill(
+          n.by === "owner" ? said : t("{origin}, according to {name}").replace(/{(\w+)}/g, (_, k) => (k === "name" ? who(n.by) : said)),
+          n.o === "web" || n.o === "imported",
+        )
+      : "")
+  );
+};
 
 const all = () => (S.show ? N.filter((n) => !n.p) : N);
 const KEY = {
@@ -986,7 +1010,7 @@ function side() {
     ib = (a, i, l, k = "ib") =>
       `<button class="${k}" data-do="${a}" title="${t(l)}" aria-label="${t(l)}">${ic(i)}</button>`;
   el.innerHTML = `<div class="top">${ib("close", "x", "Close")}<span class="grow"></span>${n.h.length && !S.day ? ib("versions", "hist", "History") : ""}${S.day ? `<button class="btn" data-do="bring">${ic("hist")}${t("Restore")}</button>` : ib("pin", "pin", n.pin ? "Unpin" : "Never gets old", n.pin ? "ib on" : "ib") + ib("fix", "vault", n.fix ? "Unlock note" : "Lock against changes", n.fix ? "ib on" : "ib") + (n.fix ? "" : ib("edit", "pen", "Edit") + ib("forget", "bin", "Forget"))}</div><div class="body"><div class="text ${x.length > 160 ? "long" : ""}">${esc(x)}</div>
- <dl>${r("space", "Folder", `<button class="pill" data-folder="${esc(full(n) || GENERAL)}"><i class="dot" style="--c:${SP[n.s][2]}"></i>${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</button>`)}${n.g.length ? r("tag", "Tags", n.g.map((g) => `<button class="pill" data-tag="${esc(g)}">${esc(g)}</button>`).join("")) : ""}${r("by", "Author", `<span class="pill">${esc(who(n.by))}</span>`)}${r("cal", "Date", dd(n.d))}${n.end ? r("bin", "Erased on", `<span class="pill hot">${dd(dayOf(n.end))}</span>`) : ""}${n.until ? r("time", "Until", dd(dayOf(n.until))) : ""}${n.data.length && !n.data.some(([k]) => k === "session") ? r("sum", "Data", n.data.map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join("")) : ""}${n.c ? r("copy", "Conflict", `<button class="pill hot" data-do="versions">${n.c + 1} ${t("versions")}</button>`) : ""}${n.p ? r("vault", "Access", `<span class="pill hot">${ic("vault")}${t("Private")}</span>`) : ""}</dl>
+ <dl>${r("space", "Folder", `<button class="pill" data-folder="${esc(full(n) || GENERAL)}"><i class="dot" style="--c:${SP[n.s][2]}"></i>${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</button>`)}${n.g.length ? r("tag", "Tags", n.g.map((g) => `<button class="pill" data-tag="${esc(g)}">${esc(g)}</button>`).join("")) : ""}${r("by", "Author", `<span class="pill">${esc(who(n.by))}</span>`)}${n.o || n.out ? r("down", "Origin", origin(n)) : ""}${r("cal", "Date", dd(n.d))}${n.end ? r("bin", "Erased on", `<span class="pill hot">${dd(dayOf(n.end))}</span>`) : ""}${n.until ? r("time", "Until", dd(dayOf(n.until))) : ""}${n.data.length && !n.data.some(([k]) => k === "session") ? r("sum", "Data", n.data.map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join("")) : ""}${n.c ? r("copy", "Conflict", `<button class="pill hot" data-do="versions">${n.c + 1} ${t("versions")}</button>`) : ""}${n.p ? r("vault", "Access", `<span class="pill hot">${ic("vault")}${t("Private")}</span>`) : ""}</dl>
  ${[
    ["Came from", from],
    ["Led to", made],

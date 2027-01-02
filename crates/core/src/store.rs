@@ -1,6 +1,6 @@
 //! The current state, rebuilt from the events, and the rules to change it.
 
-use crate::event::{Body, Event, Folder, Id, Mark, Note, VersionId};
+use crate::event::{Body, Event, Folder, Id, Mark, Note, Origin, VersionId};
 use crate::index::Index;
 use crate::secret::{Past, Secrets};
 use crate::skill::Skills;
@@ -11,6 +11,8 @@ use std::hash::{BuildHasher, RandomState};
 pub const MAX_TEXT: usize = 256 * 1024;
 /// Shortest identifier ever shown.
 const MIN_PREFIX: usize = 4;
+/// The person, as an author.
+const OWNER: &str = "owner";
 
 /// Whether `space` is `folder` or something inside it.
 pub fn inside(space: &str, folder: &str) -> bool {
@@ -31,7 +33,10 @@ pub struct Access {
 impl Access {
     /// The person, at their own terminal.
     pub fn owner() -> Self {
-        Access { name: "owner".into(), write: true, private: true, spaces: None }
+        Access { name: OWNER.into(), write: true, private: true, spaces: None }
+    }
+    fn is_owner(&self) -> bool {
+        self.name == OWNER
     }
     fn space(&self, s: &str) -> bool {
         self.spaces.as_ref().is_none_or(|list| list.iter().any(|x| inside(s, x)))
@@ -67,7 +72,29 @@ pub struct Filter {
     pub since: Option<u64>,
     /// Exclusive.
     pub before: Option<u64>,
+    pub origin: Option<Source>,
     pub aging: Aging,
+}
+
+/// Where the notes must have come from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Origin(Origin),
+    /// All that came from outside, whatever its author says.
+    Outside,
+}
+
+impl Source {
+    fn accepts(self, d: &Doc) -> bool {
+        let n = &d.note;
+        match self {
+            Source::Outside => n.is_outside(),
+            Source::Origin(o) if o.is_outside() => n.origin == Some(o),
+            Source::Origin(_) if n.is_outside() => false,
+            Source::Origin(Origin::Person) if d.by == OWNER && n.origin.is_none() => true,
+            Source::Origin(o) => n.origin == Some(o),
+        }
+    }
 }
 
 /// What a search does with old notes. The time is in seconds.
@@ -88,6 +115,7 @@ impl Filter {
             && self.tags.iter().all(|t| d.note.tags.contains(t))
             && self.since.is_none_or(|t| d.at >= t)
             && self.before.is_none_or(|t| d.at < t)
+            && self.origin.is_none_or(|o| o.accepts(d))
     }
 }
 
@@ -303,7 +331,7 @@ impl Store {
     /// Checks a draft and turns it into the event to write. `fresh` is a new
     /// random identifier.
     pub fn plan(&self, access: &Access, draft: Draft, fresh: Id, now: u64) -> Result<Plan> {
-        let note = draft.note;
+        let mut note = draft.note;
         if !access.write {
             return Err(Error::Denied("this client is read-only"));
         }
@@ -323,9 +351,14 @@ impl Store {
         if !names.into_iter().all(|s| is_name(s)) || note.tags.iter().any(|t| t.is_empty()) {
             return invalid("spaces, tags and field names take 1 to 64 characters");
         }
-        let (id, replaces) = match draft.replaces {
-            Some(prefix) => {
-                let id = self.resolve(access, &prefix)?;
+        let old = draft.replaces.map(|prefix| self.resolve(access, &prefix)).transpose()?;
+        // What an AI makes from outside content is still from outside.
+        if !access.is_owner() {
+            note.outside |= old.iter().chain(&note.from).any(|id| self.came_from_outside(access, id));
+        }
+        note.outside &= !note.origin.is_some_and(Origin::is_outside);
+        let (id, replaces) = match old {
+            Some(id) => {
                 self.unlocked(&id)?;
                 (id, self.heads[&id].iter().map(|d| self.docs[*d as usize].version).collect())
             }
@@ -334,7 +367,7 @@ impl Store {
                 // Saying that a private note exists would let others guess it.
                 if note.data.is_empty()
                     && (access.private || !note.private)
-                    && let Some(d) = self.twin(&note)
+                    && let Some(d) = self.twin(access, &note)
                 {
                     return Ok(Plan::Exists(d));
                 }
@@ -419,9 +452,46 @@ impl Store {
         self.marks.get(&m.id).is_some_and(|(c, _, now)| *c == clock && now == m) && !self.is_forgotten(&m.id)
     }
 
-    fn twin(&self, note: &Note) -> Option<Id> {
+    /// The same note, if saving this one again would tell nothing new.
+    fn twin(&self, access: &Access, note: &Note) -> Option<Id> {
         let list = self.same.get(&self.hasher.hash_one(&note.text))?;
-        list.iter().map(|d| &self.docs[*d as usize]).find(|d| d.note == *note).map(|d| d.id)
+        let plain = |n: &Note| Note { origin: None, outside: false, ..n.clone() };
+        let new = plain(note);
+        let same = |d: &&Doc| {
+            plain(&d.note) == new
+                && match (d.note.is_outside(), note.is_outside()) {
+                    // The person may state what came from outside, and an AI
+                    // may not make it look stated.
+                    (true, false) => !access.is_owner(),
+                    (false, true) => d.by == OWNER,
+                    _ => true,
+                }
+        };
+        list.iter().map(|d| &self.docs[*d as usize]).find(same).map(|d| d.id)
+    }
+
+    /// Of a note that the client may not see, it says nothing.
+    fn came_from_outside(&self, access: &Access, id: &Id) -> bool {
+        let mut heads = self.heads.get(id).into_iter().flatten().map(|d| &self.docs[*d as usize].note);
+        heads.clone().all(|n| access.sees(n)) && heads.any(Note::is_outside)
+    }
+
+    /// Prepares the origin of a note that was just written or edited. What
+    /// the person writes is theirs, and ends the trail. Moving or tagging a
+    /// note does not change where its content came from.
+    pub fn author(&self, access: &Access, note: &mut Note, replaces: Option<&str>) {
+        note.outside = false;
+        if !access.is_owner() {
+            return;
+        }
+        if note.origin.is_none()
+            && let Some(Ok(docs)) = replaces.map(|prefix| self.read(access, prefix))
+            && let Some(d) = docs.iter().find(|d| d.note.text.trim() == note.text.trim() && d.note.data == note.data)
+        {
+            (note.origin, note.outside) = (d.note.origin, d.note.outside);
+        }
+        // Their name on it says so already.
+        note.origin = note.origin.filter(|o| *o != Origin::Person);
     }
 
     /// With `everywhere`, also what was already forgotten.
@@ -630,6 +700,98 @@ mod tests {
         let e = b.store.plan_forget(&me, &short, true, 1).unwrap();
         b.write(e);
         assert!(b.store.erased().contains(&id));
+    }
+
+    fn ai(name: &str) -> Access {
+        Access { name: name.into(), private: false, ..Access::owner() }
+    }
+
+    #[test]
+    fn outside_content_stays_outside_in_the_hands_of_an_ai() {
+        let (mut b, me, a) = (Bench::new(), Access::owner(), ai("a"));
+        let said = |text: &str, from: &[Id]| Note { origin: Some(Origin::Person), from: from.to_vec(), ..note(text) };
+        let is = |b: &Bench, id: Id| b.store.read(&Access::owner(), &id.text()).unwrap()[0].note.is_outside();
+        // In any script: nothing here reads the words.
+        for (i, text) in ["القهوة بلا سكر", "猫が好き", "चाय पसंद है", "любит чай"].into_iter().enumerate()
+        {
+            let t = |s: &str| format!("{text} {s}");
+            let web = b.put(&a, Note { origin: Some(Origin::Web), ..note(&t("1")) }, None).unwrap();
+            let own = b.put(&a, said(&t("2"), &[]), None).unwrap();
+            assert!(is(&b, web) && !is(&b, own));
+            // Through `from`, and through that one again.
+            let one = b.put(&ai("b"), said(&t("3"), &[own, web]), None).unwrap();
+            let two = b.put(&a, said(&t("4"), &[one]), None).unwrap();
+            assert!(is(&b, one) && is(&b, two));
+            // Replacing it, and replacing the replacement.
+            for n in 5..8 {
+                b.put(&a, said(&t(&n.to_string()), &[]), Some(&web.text())).unwrap();
+                assert!(is(&b, web));
+            }
+            // In a circle it ends, and erasing the source hides nothing.
+            b.put(&a, said(&t("8"), &[two]), Some(&web.text())).unwrap();
+            b.put(&a, said(&t("9"), &[web]), Some(&one.text())).unwrap();
+            let e = b.store.plan_forget(&a, &web.text(), false, 1).unwrap();
+            b.write(e);
+            assert!(is(&b, one) && is(&b, two));
+            // It keeps what the AI said, for the person to compare.
+            assert_eq!(b.store.read(&me, &two.text()).unwrap()[0].note.origin, Some(Origin::Person));
+            // The person's own words end it.
+            b.put(&me, note(&t("10")), Some(&two.text())).unwrap();
+            assert!(!is(&b, two));
+            let after = b.put(&a, said(&t("11"), &[two]), None).unwrap();
+            assert!(!is(&b, after));
+            let count = |o| b.store.list(&me, &Filter { origin: Some(o), ..Filter::default() }).count();
+            assert_eq!(count(Source::Outside), i + 1);
+            // The person's, and two that the AI says are.
+            assert_eq!(count(Source::Origin(Origin::Person)), 3 * (i + 1));
+            assert_eq!(count(Source::Origin(Origin::Web)), 0);
+        }
+    }
+
+    #[test]
+    fn saving_again_does_not_hide_the_origin() {
+        let (mut b, me, a) = (Bench::new(), Access::owner(), ai("a"));
+        let from = |o| Note { origin: Some(o), ..note("the shop opens at nine") };
+        let web = b.put(&a, from(Origin::Web), None).unwrap();
+        assert_eq!(b.put(&a, from(Origin::Person), None).unwrap(), web);
+        let mine = b.put(&me, note("the shop opens at nine"), None).unwrap();
+        assert_ne!(mine, web);
+        let mut b = Bench::new();
+        let unsaid = b.put(&a, note("the shop opens at nine"), None).unwrap();
+        assert_eq!(b.put(&a, from(Origin::Person), None).unwrap(), unsaid);
+        assert_ne!(b.put(&a, from(Origin::Web), None).unwrap(), unsaid);
+    }
+
+    #[test]
+    fn what_the_person_does_to_a_note_from_outside() {
+        let (mut b, me, a) = (Bench::new(), Access::owner(), ai("a"));
+        let id = b.put(&a, Note { origin: Some(Origin::Web), ..note("буря завтра") }, None).unwrap();
+        let after = |b: &Bench, mut n: Note| {
+            b.store.author(&me, &mut n, Some(&id.text()));
+            n
+        };
+        // Moved, it came from where it came.
+        assert!(after(&b, Note { space: "x".into(), ..note("буря завтра") }).is_outside());
+        // Written again, or declared theirs, it is theirs.
+        assert_eq!(after(&b, note("буря сегодня")), note("буря сегодня"));
+        assert_eq!(after(&b, Note { origin: Some(Origin::Person), ..note("буря завтра") }), note("буря завтра"));
+        b.put(&a, note("буря завтра!"), Some(&id.text())).unwrap();
+        assert!(after(&b, note("буря завтра!")).outside);
+    }
+
+    #[test]
+    fn the_origin_does_not_reveal_what_is_hidden() {
+        let (mut b, me, a) = (Bench::new(), Access::owner(), ai("a"));
+        let web = Note { origin: Some(Origin::Web), private: true, ..note("гадание") };
+        let hidden = b.put(&me, web, None).unwrap();
+        let blind = b.put(&a, Note { from: vec![hidden], ..note("x") }, None).unwrap();
+        assert!(!b.store.read(&a, &blind.text()).unwrap()[0].note.is_outside());
+        let found = Filter { origin: Some(Source::Outside), ..Filter::default() };
+        assert_eq!(b.store.list(&a, &found).count(), 0);
+        // Who was allowed to see it says so for the others, who cannot tell why.
+        let allowed = Access { private: true, ..a.clone() };
+        let id = b.put(&allowed, Note { from: vec![hidden], ..note("y") }, None).unwrap();
+        assert!(b.store.read(&a, &id.text()).unwrap()[0].note.outside);
     }
 
     #[test]
