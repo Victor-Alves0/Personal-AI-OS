@@ -3,6 +3,7 @@
 //! Answers are plain text, as short as they can be and still be useful: an AI
 //! pays for every token it reads.
 
+use crate::profile;
 use crate::record::{self, Live, field};
 use paios_core::event::{self, Event};
 use paios_core::json::{Json, object};
@@ -159,6 +160,7 @@ impl Service {
             "notes" => self.notes(access, request),
             "revisions" => self.revisions(access, request),
             "folder" => self.folder(access, request),
+            "profile" => Ok(self.profile(access, need(request, "project")?).unwrap_or_default()),
             "status" => Ok(self.status()),
             other => Err(format!("unknown operation {other}")),
         }
@@ -247,6 +249,16 @@ impl Service {
         }
         let ago = crate::session::span(Duration::from_secs(ago));
         Some(record::brief(&d.by, &ago, &self.store.short(&d.id), &d.note.text))
+    }
+
+    /// How the person likes to work. Private notes are never in it, even when
+    /// released, because it is told without being asked for.
+    pub fn profile(&self, access: &Access, project: &str) -> Option<String> {
+        static PROFILE: std::sync::LazyLock<Filter> =
+            std::sync::LazyLock::new(|| Filter { space: Some(profile::SPACE.into()), ..Filter::default() });
+        let access = Access { private: false, ..access.clone() };
+        let all = self.store.list(&access, &PROFILE);
+        profile::tell(all.map(|d| (d, self.store.short(&d.id), d.note.text.clone() + &data(&d.note))), project, now())
     }
 
     /// The vault may have closed and opened in the middle of a session.
@@ -462,8 +474,10 @@ impl Service {
             all.sort_by_key(|d| std::cmp::Reverse(d.at));
             for d in all.iter().take(limit) {
                 let n = text::cut(&d.note.text, EXCERPT);
-                let _ =
-                    writeln!(out, "{} {}", self.store.short(&d.id), line(d.at, &d.note, n, q.filter.space.is_none()));
+                let space = q.filter.space.as_ref();
+                let part = space.is_some_and(|s| s == profile::SPACE && *s != d.note.space);
+                let row = line(d.at, &d.note, n, space.is_none() || part);
+                let _ = writeln!(out, "{} {}{row}", self.store.short(&d.id), profile::mark(d));
             }
             if all.len() > limit {
                 let _ = writeln!(out, "[{} more]", all.len() - limit);

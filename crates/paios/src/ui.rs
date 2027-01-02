@@ -384,6 +384,7 @@ impl Ui {
                     ("max", &mut s.max),
                     ("versions", &mut s.versions),
                     ("sessions", &mut s.sessions),
+                    ("profile", &mut s.profile),
                     ("language", &mut s.language),
                 ] {
                     if let Some(new) = r.get(k).and_then(Json::str) {
@@ -464,6 +465,7 @@ impl Ui {
             ("max", s.max.into()),
             ("versions", s.versions.into()),
             ("sessions", s.sessions.into()),
+            ("profile", s.profile.into()),
             ("language", s.language.into()),
             ("ais", Json::Arr(ais.collect())),
             ("copies", texts(&copies)),
