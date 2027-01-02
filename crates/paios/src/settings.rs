@@ -27,6 +27,8 @@ pub struct Settings {
     pub copies: Vec<Place>,
     /// Of the screens. Empty is the one of the browser.
     pub language: String,
+    /// How long the record of a session is kept.
+    pub sessions: String,
 }
 
 impl Settings {
@@ -46,12 +48,14 @@ impl Settings {
             versions: get("versions", "7/4/12"),
             copies,
             language: get("language", ""),
+            sessions: get("sessions", "90d"),
         })
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         self.limits()?;
         self.retention()?;
+        self.sessions()?;
         let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
         let j = object([
             ("idle", self.idle.as_str().into()),
@@ -59,6 +63,7 @@ impl Settings {
             ("versions", self.versions.as_str().into()),
             ("copies", copies),
             ("language", self.language.as_str().into()),
+            ("sessions", self.sessions.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
     }
@@ -77,6 +82,11 @@ impl Settings {
         }
     }
 
+    /// Nothing means that sessions are not recorded.
+    pub fn sessions(&self) -> Result<Option<Duration>, String> {
+        if self.sessions == "off" { Ok(None) } else { limit(&self.sessions).map(Some) }
+    }
+
     pub fn limits(&self) -> Result<Limits, String> {
         Ok(Limits { idle: limit(&self.idle)?, total: limit(&self.max)? })
     }
@@ -84,6 +94,6 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "idle {}\nmax {}\nversions {}", self.idle, self.max, self.versions)
+        write!(f, "idle {}\nmax {}\nversions {}\nsessions {}", self.idle, self.max, self.versions, self.sessions)
     }
 }

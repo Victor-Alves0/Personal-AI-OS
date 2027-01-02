@@ -29,7 +29,10 @@ impl Home {
         // Never the real AIs of whoever runs the tests.
         let path = [Some(self.0.join("bin")), self.1.clone()];
         c.env("PATH", std::env::join_paths(path.iter().flatten()).unwrap());
-        for v in ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"] {
+        for v in ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+            c.env_remove(v);
+        }
+        for v in ["HOME", "USERPROFILE", "XDG_DATA_HOME", "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"] {
             c.env(v, &self.0);
         }
         let mut child = c.spawn().unwrap();
@@ -264,7 +267,7 @@ fn private_notes_ask_for_the_password() {
 #[test]
 fn when_it_locks_is_a_choice() {
     let h = Home::new("config");
-    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12");
+    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d");
     assert!(h.run(&["config", "idle", "soon"], "").2.contains("bad time"));
     h.ok("config idle never", "");
     h.ok("config max never", "");
@@ -673,4 +676,209 @@ fn the_screens_do_everything() {
     assert!(p.ok(r#"{"op":"state"}"#).contains(r#""idle":"5m""#));
     p.ok(r#"{"op":"lock"}"#);
     assert_eq!(p.ask(r#"{"op":"notes","from":0}"#).0, 423);
+}
+
+/// What an AI program does at a moment of a session.
+fn hook(h: &Home, client: &str, event: &str) -> String {
+    let (code, out, err) = h.run(&["hook", "--client", client], event);
+    assert_eq!((code, err.as_str()), (0, ""), "{event}");
+    out
+}
+
+/// The same words that Claude Code and Codex use.
+fn event(name: &str, session: &str, folder: &std::path::Path, more: &str) -> String {
+    let folder = folder.display().to_string().replace('\\', "\\\\");
+    format!(r#"{{"session_id":"{session}","cwd":"{folder}","hook_event_name":"{name}"{more}}}"#)
+}
+
+fn start(h: &Home, client: &str, session: &str, folder: &std::path::Path) -> String {
+    hook(h, client, &event("SessionStart", session, folder, r#","source":"startup""#))
+}
+
+fn talk(h: &Home, client: &str, session: &str, folder: &std::path::Path, asked: &str, answered: &str) {
+    hook(h, client, &event("UserPromptSubmit", session, folder, &format!(r#","prompt":"{asked}""#)));
+    hook(h, client, &event("Stop", session, folder, &format!(r#","last_assistant_message":"{answered}""#)));
+}
+
+#[test]
+fn one_ai_goes_on_from_another() {
+    let h = Home::new("handoff");
+    let (boat, other) = (h.0.join("boat"), h.0.join("other"));
+    for (p, url) in [(&boat, "https://me:pw@example.com/me/boat.git"), (&other, "git@example.com:me/other.git")] {
+        std::fs::create_dir_all(p.join(".git")).unwrap();
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::write(p.join(".git/config"), format!("[remote \"origin\"]\n\turl = {url}\n")).unwrap();
+    }
+    // Before unlocking, only the person is told, and the AI goes on.
+    let (locked, unknown) = (start(&h, "claude", "c1", &boat), r#"{"no":"event"}"#);
+    assert!(locked.starts_with(r#"{"systemMessage":"#) && locked.contains("paios unlock"), "{locked}");
+    assert_eq!(hook(&h, "claude", &event("Stop", "c1", &boat, "")), "");
+    assert_eq!(hook(&h, "claude", "not json") + &hook(&h, "claude", unknown), "");
+    h.unlock();
+    // Nobody asked for this AI.
+    assert_eq!(start(&h, "claude", "c1", &boat), "");
+    for ai in ["claude", "codex", "agy", "gemini"] {
+        h.ok(&format!("connect {ai}"), "");
+    }
+    h.ok("connect reader --read-only", "");
+    h.ok("connect narrow --space work", "");
+    assert_eq!(start(&h, "claude", "c1", &boat), "", "there is nothing to go on from");
+
+    talk(&h, "claude", "c1", &boat, "fix the rudder, password=hunter2", "Fixed. The sail is next.");
+    let file = boat.join("src/rudder.rs").display().to_string().replace('\\', "\\\\");
+    let edit = format!(r#","tool_name":"Edit","tool_input":{{"file_path":"{file}"}}"#);
+    hook(&h, "claude", &event("PostToolUse", "c1", &boat, &edit));
+
+    // Claude is still open, and the person moves to Codex, in a subfolder.
+    let given = start(&h, "codex", "x1", &boat.join("src"));
+    assert!(given.contains(r#""hookEventName":"SessionStart","additionalContext":"Last session"#), "{given}");
+    for part in ["claude", "fix the rudder", "src/rudder.rs", "The sail is next", "[hidden]"] {
+        assert!(given.contains(part), "{part}: {given}");
+    }
+    assert!(!given.contains("hunter2") && given.len() < 800, "{given}");
+    // The whole note is one call away.
+    let id = given.split("read ").nth(1).unwrap().trim_end_matches(|c: char| !c.is_alphanumeric());
+    assert!(h.mcp("codex", &[("read", &format!(r#"{{"ids":["{id}"]}}"#))])[0].contains("asked:"));
+    assert_eq!(start(&h, "claude", "c1", &boat), "", "its own session is not news");
+    assert_eq!(start(&h, "codex", "x2", &other), "", "another project");
+    assert_eq!(start(&h, "narrow", "n1", &boat), "", "out of its reach");
+    assert!(start(&h, "reader", "r1", &boat).contains("rudder"));
+    talk(&h, "reader", "r1", &boat, "a secret plan", "ok");
+    talk(&h, "narrow", "n1", &boat, "a secret plan", "ok");
+
+    // Codex ends, and the others take it from there, each in its own words.
+    talk(&h, "codex", "x1", &boat, "now the sail", "Sail done.");
+    hook(&h, "codex", &event("SessionEnd", "x1", &boat, r#","reason":"other""#));
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(start(&h, "gemini", "g1", &boat).contains("Sail done."));
+    let folder = boat.display().to_string().replace('\\', "\\\\");
+    let agy = |name: &str, more: &str| {
+        format!(r#"{{"conversationId":"a1","workspacePaths":["{folder}"],"hookEventName":"{name}"{more}}}"#)
+    };
+    assert!(hook(&h, "agy", &agy("SessionStart", "")).starts_with(r#"{"injectSteps":[{"systemMessage":"#));
+    assert_eq!(hook(&h, "agy", &agy("Stop", r#","lastUserInput":"paint the hull""#)), "{}");
+
+    // Closing writes what is going on, and the same session goes on after.
+    h.ok("lock", "");
+    h.unlock();
+    assert!(h.ok("search paint hull", "").contains("sessions/boat"));
+    assert_eq!(h.ok("search secret plan", ""), "nothing found");
+    talk(&h, "claude", "c1", &boat, "and the anchor", "Anchor done.");
+    hook(&h, "claude", &event("SessionEnd", "c1", &boat, ""));
+    assert_eq!(h.ok("query --space sessions --count", ""), "3");
+    let all = h.ok("export", "");
+    let mine = all.lines().find(|l| l.contains("anchor")).unwrap();
+    assert!(mine.contains("fix the rudder") && mine.contains("src/rudder.rs") && !mine.contains("hunter2"), "{mine}");
+
+    // What the person erases is not written again.
+    hook(&h, "claude", &event("UserPromptSubmit", "c2", &boat, r#","prompt":"erase me""#));
+    start(&h, "codex", "x3", &boat);
+    let id = h.ok("search erase me", "").split(' ').next().unwrap().to_string();
+    h.ok(&format!("forget {id}"), "");
+    talk(&h, "claude", "c2", &boat, "erase me again", "ok");
+    start(&h, "codex", "x3", &boat);
+    assert!(!h.ok("search erase me", "").contains("erase me"));
+
+    h.ok("config sessions off", "");
+    talk(&h, "claude", "c3", &boat, "nobody hears this", "ok");
+    assert_eq!(start(&h, "codex", "x4", &boat), "");
+    assert!(!h.ok("search nobody hears", "").contains("nobody"));
+    assert_eq!(h.run(&["config", "sessions", "soon"], "").0, 2);
+}
+
+#[test]
+fn sessions_keep_private_notes_private_and_do_not_pile_up() {
+    let h = Home::new("spent");
+    h.unlock();
+    h.ok("connect claude", "");
+    h.ok("connect codex", "");
+    let dir = h.0.join("boat");
+    hook(&h, "claude", &event("UserPromptSubmit", "c1", &dir, r#","prompt":"what do I earn""#));
+    h.ok("allow claude --for 1s", "correct horse\n");
+    // Over before the answer, which may still repeat what it saw.
+    std::thread::sleep(Duration::from_millis(1100));
+    hook(&h, "claude", &event("Stop", "c1", &dir, r#","last_assistant_message":"You earn 100.""#));
+    assert_eq!(start(&h, "codex", "x1", &dir), "", "claude could see private notes");
+    assert!(h.ok("search earn", "").contains("outside private notes"));
+    assert!(h.ok("search earn --private", "correct horse\n").contains("sessions/boat"));
+
+    h.ok("config sessions 1s", "");
+    for i in 0..20 {
+        talk(&h, "codex", "x1", &dir, &format!("step {i}"), "ok");
+        start(&h, "claude", "c2", &dir);
+    }
+    h.ok("lock", "");
+    let size = || -> u64 {
+        let mut all = vec![h.0.join("paios/vault/log")];
+        if cfg!(target_os = "macos") {
+            all = vec![h.0.join("Library/Application Support/paios/vault/log")];
+        }
+        let mut total = 0;
+        while let Some(d) = all.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let m = e.metadata().unwrap();
+                if m.is_dir() {
+                    all.push(e.path());
+                } else if e.path().extension().is_some_and(|x| x == "jsonl") {
+                    total += m.len();
+                }
+            }
+        }
+        total
+    };
+    let one = size();
+    assert!(one < 4000, "only the last version of each stays: {one}");
+    std::thread::sleep(Duration::from_millis(2100));
+    h.unlock();
+    h.ok("lock", "");
+    assert!(size() < one, "its time is over, and it left the disk");
+    h.unlock();
+    assert_eq!(h.ok("query --space sessions --count", ""), "0");
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_come_and_go_with_the_connection() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new("hooks");
+    let bin = h.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for ai in ["claude", "codex", "agy", "gemini"] {
+        std::fs::write(bin.join(ai), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join(ai), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let settings = h.0.join(".claude/settings.json");
+    let theirs = "{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"beep\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, theirs).unwrap();
+    let read = || std::fs::read_to_string(&settings).unwrap();
+
+    let out = h.ok("connect", "");
+    assert_eq!(out.matches("sessions will be recorded").count(), 3, "{out}");
+    assert!(out.contains("type /hooks in it"), "{out}");
+    let with = read();
+    assert!(with.contains("beep") && with.matches(" hook --client claude --vault /").count() == 5, "{with}");
+    for f in [".codex/hooks.json", ".gemini/settings.json", ".gemini/config/hooks.json"] {
+        assert!(std::fs::read_to_string(h.0.join(f)).unwrap().contains(" hook --client "), "{f}");
+    }
+    h.ok("connect claude", "");
+    assert_eq!(read(), with, "twice is the same as once");
+
+    // What was written there is what a shell would run.
+    h.unlock();
+    let line = with.lines().find(|l| l.contains("hook --client")).unwrap().trim();
+    let line = line.strip_prefix(r#""command": ""#).unwrap().trim_end_matches(',').trim_end_matches('"');
+    let run = Command::new("/bin/sh").args(["-c", line]).stdin(Stdio::null()).output().unwrap();
+    assert!(run.status.success() && run.stdout.is_empty() && run.stderr.is_empty());
+
+    h.ok("connect claude --no-sessions", "");
+    assert_eq!(read(), theirs);
+    h.ok("connect claude", "");
+    h.ok("disconnect claude", "");
+    assert_eq!(read(), theirs);
+
+    // A file that is not understood is left as it is.
+    std::fs::write(&settings, "{ // mine\n}").unwrap();
+    assert!(h.ok("connect claude", "").contains("will not be recorded"));
+    assert_eq!(read(), "{ // mine\n}");
 }
