@@ -15,7 +15,6 @@ const P = {
   find: "M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l4 4",
   x: "M6 6l12 12M18 6L6 18",
   eye: "M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
-  screen: "M3 5h18v11H3zM8 20h8M12 16v4",
   tag: "M4 4h8l8 8-8 8-8-8zM8 8h.01",
   space: "M3 7h7l2 2h9v10H3z",
   cal: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
@@ -93,7 +92,6 @@ const S = {
   sel: null,
   q: "",
   day: null,
-  show: false,
   priv: false,
   code: false,
   sort: "new",
@@ -430,7 +428,7 @@ const origin = (n) => {
   );
 };
 
-const all = () => (S.show ? N.filter((n) => !n.p) : N);
+const all = () => N;
 const KEY = {
   s: (n) => (n.sub ? [n.s, n.s + "/" + n.sub] : [n.s]),
   g: (n) => n.g,
@@ -2510,7 +2508,7 @@ const PAGE = {
   options() {
     const r = (a, c) => `<div class="li"><div class="what">${t(a)}</div>${c}</div>`,
       b = (a, x) => `<button class="btn" data-do="${a}">${t(x)}</button>`;
-    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Old notes in the search", sel("aging", "Old notes in the search"))}${S.aging === "off" ? "" : r("Old after", sel("old", "Old after"))}${r("Erase notes not used for", sel("erase", "Erase notes not used for"))}${r("Search by meaning, in any language", `<button class="sw" role="switch" aria-checked="${S.meaning === "on"}" data-do="meaning" aria-label="${t("Search by meaning, in any language")}"></button>`)}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
+    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Old notes in the search", sel("aging", "Old notes in the search"))}${S.aging === "off" ? "" : r("Old after", sel("old", "Old after"))}${r("Erase notes not used for", sel("erase", "Erase notes not used for"))}${r("Search by meaning, in any language", `<button class="sw" role="switch" aria-checked="${S.meaning === "on"}" data-do="meaning" aria-label="${t("Search by meaning, in any language")}"></button>`)}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
   },
 };
 function bar() {
@@ -2659,7 +2657,7 @@ function draw() {
         .map((n) => go(n, "lg"))
         .join(
           "",
-        )}<button class="nb more ${["time", "flow", "llms", "secrets", "skills", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${nb(`data-do="show" aria-pressed="${S.show}"`, "screen", S.show ? "Presenting" : "Present", "lg " + (S.show ? "lit" : ""))}${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
+        )}<button class="nb more ${["time", "flow", "llms", "secrets", "skills", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
     : door();
   if (S.open) {
     if (ROOMS.includes(S.at)) refresh();
@@ -2726,7 +2724,6 @@ const DO = {
         ["new", "plus", "New memory"],
         ...NAV.slice(4),
         ["past", "hist", "History"],
-        ["show", "screen", S.show ? "Stop presenting" : "Present"],
         ...(S.hidden || S.priv ? [["priv", "eye", S.priv ? "Hide private" : "Show private"]] : []),
         ["lock", "vault", "Lock"],
       ],
@@ -2920,13 +2917,6 @@ const DO = {
       () => set(true, "Downloading"),
     );
   },
-  async show() {
-    S.show = !S.show;
-    F.acc.clear();
-    S.code = false;
-    if (S.show && S.priv) await DO.priv();
-    else draw();
-  },
   priv() {
     if (S.priv)
       return go(async () => {
@@ -2938,7 +2928,6 @@ const DO = {
     secret("Show private", "Show", async (password) => {
       await api("reveal", { password });
       S.priv = true;
-      S.show = false;
       await reload();
     });
   },
@@ -3457,7 +3446,7 @@ function ai(a) {
   const D = ask(
     esc(who(a.n)),
     sw("w", "Can write") +
-      (S.show || on ? "" : sw("r", "Private for 10 min")) +
+      (on ? "" : sw("r", "Private for 10 min")) +
       `<div class="row"><span class="grow">${t("Folders")}</span><button type="button" class="btn" id="aisp" style="max-width:220px"><span class="cut">${esc(names())}</span>${ic("down", "v")}</button></div><button type="button" class="act" id="aioff" style="color:#ff8984">${ic("x")}${t("Disconnect")}</button>`,
     "Save",
     () => (more() ? secret(esc(who(a.n)), "Save", save) : go(save)),
