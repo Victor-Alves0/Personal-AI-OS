@@ -263,6 +263,7 @@ async function load() {
           from: j.from,
           data,
           until: j.until,
+          end: j.erase,
           pin: !!j.pinned,
           fix: !!j.locked,
           c: 0,
@@ -352,6 +353,7 @@ async function look() {
   const j = JSON.parse(await api("look", { active }));
   active = false;
   S.hidden = j.hidden;
+  S.erase = j.erase;
   S.allowed = j.allowed;
   if (j.copies) S.copies = j.copies;
   const lost = S.priv && !j.private;
@@ -947,6 +949,8 @@ const move = (n, to) => {
 function pick(id) {
   if (!N.some((n) => n.id === id)) return;
   S.sel = id;
+  /* Opening an old note is using it. */
+  if (!S.day && N.find((m) => m.id === id)?.d < D0 - 30) api("seen", { id }).catch(() => {});
   if (!$("#stage")) {
     S.at = "memories";
     draw();
@@ -981,7 +985,7 @@ function side() {
     ib = (a, i, l, k = "ib") =>
       `<button class="${k}" data-do="${a}" title="${t(l)}" aria-label="${t(l)}">${ic(i)}</button>`;
   el.innerHTML = `<div class="top">${ib("close", "x", "Close")}<span class="grow"></span>${n.h.length && !S.day ? ib("versions", "hist", "History") : ""}${S.day ? `<button class="btn" data-do="bring">${ic("hist")}${t("Restore")}</button>` : ib("pin", "pin", n.pin ? "Unpin" : "Never gets old", n.pin ? "ib on" : "ib") + ib("fix", "vault", n.fix ? "Unlock note" : "Lock against changes", n.fix ? "ib on" : "ib") + (n.fix ? "" : ib("edit", "pen", "Edit") + ib("forget", "bin", "Forget"))}</div><div class="body"><div class="text ${x.length > 160 ? "long" : ""}">${esc(x)}</div>
- <dl>${r("space", "Folder", `<button class="pill" data-folder="${esc(full(n) || GENERAL)}"><i class="dot" style="--c:${SP[n.s][2]}"></i>${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</button>`)}${n.g.length ? r("tag", "Tags", n.g.map((g) => `<button class="pill" data-tag="${esc(g)}">${esc(g)}</button>`).join("")) : ""}${r("by", "Author", `<span class="pill">${esc(who(n.by))}</span>`)}${r("cal", "Date", dd(n.d))}${n.until ? r("time", "Until", dd(dayOf(n.until))) : ""}${n.data.length && !n.data.some(([k]) => k === "session") ? r("sum", "Data", n.data.map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join("")) : ""}${n.c ? r("copy", "Conflict", `<button class="pill hot" data-do="versions">${n.c + 1} ${t("versions")}</button>`) : ""}${n.p ? r("vault", "Access", `<span class="pill hot">${ic("vault")}${t("Private")}</span>`) : ""}</dl>
+ <dl>${r("space", "Folder", `<button class="pill" data-folder="${esc(full(n) || GENERAL)}"><i class="dot" style="--c:${SP[n.s][2]}"></i>${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</button>`)}${n.g.length ? r("tag", "Tags", n.g.map((g) => `<button class="pill" data-tag="${esc(g)}">${esc(g)}</button>`).join("")) : ""}${r("by", "Author", `<span class="pill">${esc(who(n.by))}</span>`)}${r("cal", "Date", dd(n.d))}${n.end ? r("bin", "Erased on", `<span class="pill hot">${dd(dayOf(n.end))}</span>`) : ""}${n.until ? r("time", "Until", dd(dayOf(n.until))) : ""}${n.data.length && !n.data.some(([k]) => k === "session") ? r("sum", "Data", n.data.map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join("")) : ""}${n.c ? r("copy", "Conflict", `<button class="pill hot" data-do="versions">${n.c + 1} ${t("versions")}</button>`) : ""}${n.p ? r("vault", "Access", `<span class="pill hot">${ic("vault")}${t("Private")}</span>`) : ""}</dl>
  ${[
    ["Came from", from],
    ["Led to", made],
@@ -2352,6 +2356,7 @@ const SETS = {
   sessions: ["30d", "90d", "365d", "never", "off"],
   window: ["1m", "2m", "5m", "off"],
   aging: ["less", "hide", "off"],
+  erase: ["180d", "365d", "730d", "off"],
   old: ["30d", "90d", "180d", "365d"],
   versions: ["7/4/12", "14/8/12", "30/12/24", "off"],
   language: ["", ...Object.keys(LANGUAGES)],
@@ -2368,7 +2373,10 @@ const SORT = { new: "Newest", old: "Oldest", az: "A–Z", edits: "Most edited" }
           : k === "aging" && v !== "off"
             ? t(v === "hide" ? "Left out" : "Weigh less")
             : v === "off"
-              ? t({ sessions: "Do not record", window: "Never", aging: "Same as the others" }[k] || "None")
+              ? t(
+                  { sessions: "Do not record", window: "Never", erase: "Never", aging: "Same as the others" }[k] ||
+                    "None",
+                )
               : v
                   .replace(/^(\d+)m$/, "$1 min")
                   .replace(/^(\d+)h$/, "$1 h")
@@ -2389,6 +2397,7 @@ const PAGE = {
   skills: () => SKILLS.page(),
   home() {
     const m = all(),
+      soon = m.filter((n) => n.end).sort((a, b) => a.end - b.end),
       wk = m.filter((n) => n.d > D0 - 7).length,
       pw = m.filter((n) => n.d > D0 - 14 && n.d <= D0 - 7).length,
       ed = m.filter((n) => n.h.length && n.d > D0 - 30).length,
@@ -2406,7 +2415,17 @@ const PAGE = {
       num = (v) => v.toLocaleString(loc());
     const stat = (go, h, v, s, k = "") =>
       `<button class="tile stat ${k}" data-go="${go}"><h2>${t(h)}</h2><b>${v}</b><small>${s}</small></button>`;
-    return `<main class="page"><div class="head">${burger()}<h1 style="margin-right:auto">${t("Home")}</h1>${small() ? seek() : `<div class="field" style="width:min(270px,40vw)">${ic("find")}<input id="hq" type="search" placeholder="${t("Search")}" aria-label="${t("Search")}"></div><button class="btn main" data-do="new">${ic("plus")}<span>${t("New")}</span></button>`}</div><div class="dash">
+    return `<main class="page"><div class="head">${burger()}<h1 style="margin-right:auto">${t("Home")}</h1>${small() ? seek() : `<div class="field" style="width:min(270px,40vw)">${ic("find")}<input id="hq" type="search" placeholder="${t("Search")}" aria-label="${t("Search")}"></div><button class="btn main" data-do="new">${ic("plus")}<span>${t("New")}</span></button>`}</div>${
+      soon.length
+        ? `<section class="sheet soon"><details><summary>${ic("bin")}<span class="grow">${t("Old notes to be erased soon")}: ${soon.length}</span>${ic("down")}</summary>${soon
+            .slice(0, 50)
+            .map(
+              (n) =>
+                `<button class="li" data-note="${n.id}"><span class="what cut">${esc(n.x.split("\n")[0])}</span><span class="meta"><small>${dd(dayOf(n.end))}</small></span></button>`,
+            )
+            .join("")}</details></section>`
+        : ""
+    }<div class="dash">
  ${stat("memories", "Memories", num(m.length), `${Object.keys(SP).length} ${t("folders")}`, "pale")}${stat("time", "This week", wk, `${wk >= pw ? "+" : "−"}${Math.abs(wk - pw)} ${t("on the last")}`)}${stat("flow", "Edited this month", ed, `${m.filter((n) => n.h.length).length} ${t("with history")}`)}${stat("copies", "Copies", `${K.length - off}/${K.length}`, !K.length ? t("None yet") : off ? `<i class="dot" style="--c:var(--amber)"></i><span class="cut">${esc(bad[0].a)}</span>` : t("Up to date"), "")}
  <section class="tile feed"><h2>${t("Activity")}</h2>${[...m]
    .sort((a, b) => b.at - a.at)
@@ -2455,7 +2474,7 @@ const PAGE = {
   options() {
     const r = (a, c) => `<div class="li"><div class="what">${t(a)}</div>${c}</div>`,
       b = (a, x) => `<button class="btn" data-do="${a}">${t(x)}</button>`;
-    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Old notes in the search", sel("aging", "Old notes in the search"))}${S.aging === "off" ? "" : r("Old after", sel("old", "Old after"))}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
+    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Old notes in the search", sel("aging", "Old notes in the search"))}${S.aging === "off" ? "" : r("Old after", sel("old", "Old after"))}${r("Erase notes not used for", sel("erase", "Erase notes not used for"))}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
   },
 };
 function bar() {
@@ -3249,6 +3268,14 @@ document.addEventListener("click", (e) => {
             S.sort = v;
             refresh();
             return;
+          }
+          if (k === "erase") {
+            const days = (x) => parseInt(x) || Infinity,
+              save = async (password) => {
+                await api("choose", { value: v, password });
+                await reload();
+              };
+            return days(v) < days(S.erase) ? secret("Erase old notes", "Save", save) : go(() => save());
           }
           go(async () => {
             await api("settings", { [k]: v });

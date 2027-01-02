@@ -136,6 +136,9 @@ pub struct Store {
     pub skills: Skills,
     pub secrets: Secrets,
     marks: HashMap<Id, (u64, VersionId, Mark)>,
+    /// When each note was last used, to the month.
+    seen: HashMap<Id, u64>,
+    choices: HashMap<String, (u64, VersionId, String)>,
 }
 
 fn is_name(s: &str) -> bool {
@@ -226,6 +229,20 @@ impl Store {
             Body::Secret(s) => {
                 if !self.forgotten.contains(&s.id) {
                     self.secrets.place(version, event.clock, s);
+                }
+                Vec::new()
+            }
+            Body::Seen(ids) => {
+                for id in ids {
+                    let last = self.seen.entry(id).or_default();
+                    *last = event.at.max(*last);
+                }
+                Vec::new()
+            }
+            Body::Choice { name, value } => {
+                let new = (event.clock, version);
+                if self.choices.get(&name).is_none_or(|(c, v, _)| (*c, *v) < new) {
+                    self.choices.insert(name, (new.0, new.1, value));
                 }
                 Vec::new()
             }
@@ -351,6 +368,21 @@ impl Store {
 
     pub fn versions(&self, id: &Id) -> u32 {
         self.versions.get(id).copied().unwrap_or(0)
+    }
+
+    /// When somebody last wrote or used it.
+    pub fn last_use(&self, d: &Doc) -> u64 {
+        self.seen.get(&d.id).map_or(d.at, |at| d.at.max(*at))
+    }
+
+    /// Whether this record of use still decides something.
+    pub fn is_current_seen(&self, at: u64, ids: &[Id]) -> bool {
+        ids.iter().any(|id| self.seen.get(id) == Some(&at) && !self.is_forgotten(id))
+    }
+
+    /// What the person decided for all their computers.
+    pub fn choice(&self, name: &str) -> Option<&str> {
+        self.choices.get(name).map(|(_, _, value)| value.as_str())
     }
 
     pub fn is_pinned(&self, id: &Id) -> bool {

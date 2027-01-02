@@ -26,6 +26,18 @@ const EXCERPT: usize = 160;
 pub(crate) const READ_BYTES: usize = 8000;
 const ROWS: usize = 20;
 
+/// A use is written only if the last one is older than this, so that reading
+/// costs nearly nothing.
+const USED_AGAIN: u64 = 30 * 86400;
+/// A note that nobody used for this long is erased, unless the person says
+/// otherwise.
+const ERASE: &str = "365d";
+/// How long before that the person is told.
+const NOTICE: u64 = 30 * 86400;
+/// Since when each note is waiting to be erased, in the vault's folder on this
+/// machine.
+const WAITING: &str = "old.json";
+
 pub struct Service {
     pub(crate) vault: Vault,
     pub(crate) store: Store,
@@ -37,6 +49,10 @@ pub struct Service {
     pub problems: Vec<String>,
     /// What the search does with old notes.
     pub aging: Aging,
+    /// Since when the person has been told that each note will be erased.
+    told: HashMap<Id, u64>,
+    /// What the current request handed over.
+    seen: Vec<Id>,
 }
 
 /// A session that was kept for as long as the person wanted.
@@ -87,7 +103,17 @@ impl Service {
         let mut store = Store::default();
         store.load(events);
         let erase = spent || mine.iter().any(|id| store.is_forgotten(id));
-        let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems, aging: Aging::Nothing };
+        let mut s = Service {
+            vault,
+            store,
+            random,
+            erase,
+            imported: HashMap::new(),
+            problems,
+            aging: Aging::Nothing,
+            seen: Vec::new(),
+            told: HashMap::new(),
+        };
         s.erase_forgotten();
         Ok(s)
     }
@@ -107,6 +133,7 @@ impl Service {
                     return !store.is_forgotten(&s.id) && store.secrets.is_current(clock, &s);
                 }
                 Some(Event { clock, body: Body::Mark(m), .. }) => return store.is_current_mark(clock, &m),
+                Some(Event { at, body: Body::Seen(ids), .. }) => return store.is_current_seen(at, &ids),
                 Some(Event { at, body: Body::Used(_), .. }) => return at + KEPT > now,
                 Some(Event { clock, body: Body::Use(u), .. }) => return store.skills.is_current_use(clock, &u),
                 // What is not understood is kept.
@@ -168,7 +195,28 @@ impl Service {
         }
     }
 
-    pub fn answer(&mut self, access: &Access, request: &Json) -> Answer {
+    /// The answer, and whether it left something new in the vault about what
+    /// was used.
+    pub fn answer(&mut self, access: &Access, request: &Json) -> (Answer, bool) {
+        self.seen.clear();
+        let answer = self.run(access, request);
+        let (ids, now) = (std::mem::take(&mut self.seen), now());
+        if ids.is_empty() {
+            return (answer, false);
+        }
+        let mut ids: Vec<Id> = self
+            .store
+            .list(access, &Filter::default())
+            .filter(|d| ids.contains(&d.id) && self.store.last_use(d) + USED_AGAIN < now)
+            .map(|d| d.id)
+            .collect();
+        ids.dedup();
+        // If it fails, the answer is still good.
+        let wrote = !ids.is_empty() && self.write(self.store.events("paios", now, vec![Body::Seen(ids)])).is_ok();
+        (answer, wrote)
+    }
+
+    pub(crate) fn run(&mut self, access: &Access, request: &Json) -> Answer {
         if let Some(answer) = self.about_skills(access, request) {
             return answer;
         }
@@ -190,6 +238,13 @@ impl Service {
             "revisions" => self.revisions(access, request),
             "folder" => self.folder(access, request),
             "mark" => self.mark(access, request),
+            "old" => Ok(self.old(access)),
+            "seen" => {
+                let id = self.store.resolve(access, need(request, "id")?).map_err(|e| e.to_string())?;
+                self.seen.push(id);
+                Ok(String::new())
+            }
+            "choose" => self.choose(request),
             "profile" => Ok(self.profile(access, need(request, "project")?).unwrap_or_default()),
             "status" => Ok(self.status()),
             other => Err(format!("unknown operation {other}")),
@@ -405,6 +460,100 @@ impl Service {
         .into())
     }
 
+    /// After how many seconds a note is erased. Nothing means never.
+    fn erase_after(&self) -> Option<u64> {
+        erase_time(self.erase_choice()).ok().flatten()
+    }
+
+    pub fn erase_choice(&self) -> &str {
+        self.store.choice("erase").unwrap_or(ERASE)
+    }
+
+    /// Whether this erases less than now, or the same.
+    pub fn erases_less(&self, r: &Json) -> bool {
+        let new = erase_time(r.get("value").and_then(Json::str).unwrap_or(""));
+        new.is_ok_and(|n| n.unwrap_or(u64::MAX) >= self.erase_after().unwrap_or(u64::MAX))
+    }
+
+    fn choose(&mut self, r: &Json) -> Answer {
+        let value = need(r, "value")?;
+        erase_time(value)?;
+        let body = Body::Choice { name: "erase".into(), value: value.into() };
+        self.write(self.store.events("owner", now(), vec![body]))?;
+        Ok(format!("erase {value}"))
+    }
+
+    /// When a note will be erased, if that is near. Figures keep their value,
+    /// sessions have their own time, and the profile lasts.
+    fn erased_on(&self, d: &Doc) -> Option<u64> {
+        let end = self.store.last_use(d).saturating_add(self.erase_after()?);
+        let n = &d.note;
+        let stays = !n.data.is_empty()
+            || record::is_session(n)
+            || paios_core::store::inside(&n.space, paios_core::store::LASTING)
+            || self.store.is_pinned(&d.id)
+            || self.store.is_locked(&d.id);
+        if stays || end > now() + NOTICE {
+            return None;
+        }
+        Some(end.max(self.told.get(&d.id).copied().unwrap_or_else(now) + NOTICE))
+    }
+
+    /// Erases the notes that are old and were announced for long enough. A
+    /// note is only erased if it was waiting all that time, so neither an
+    /// import nor a wrong clock erases anything at once.
+    pub fn tidy(&mut self, dir: &Path) -> bool {
+        let now = now();
+        let path = dir.join(WAITING);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let kept = Json::parse(&text).ok().and_then(|j| j.obj().map(<[_]>::to_vec)).unwrap_or_default();
+        let kept = kept.iter().filter_map(|(id, at)| Some((Id::parse(id)?, at.int()?)));
+        self.told = kept.filter(|(_, at)| *at <= now).collect();
+        let all = Access { private: true, ..Access::owner() };
+        let waiting: Vec<(Id, u64)> =
+            self.store.list(&all, &Filter::default()).filter_map(|d| self.erased_on(d).map(|on| (d.id, on))).collect();
+        let (gone, left): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(_, on)| *on <= now);
+        self.told = left.into_iter().map(|(id, _)| (id, self.told.get(&id).copied().unwrap_or(now))).collect();
+        let mut told: Vec<_> = self.told.iter().map(|(id, at)| (id.text(), (*at).into())).collect();
+        told.sort_by(|a: &(String, Json), b| a.0.cmp(&b.0));
+        let new = Json::Obj(told).to_string();
+        if new != text && !(text.is_empty() && self.told.is_empty()) {
+            let _ = paios_vault::replace_file(&path, new.as_bytes());
+        }
+        if gone.is_empty() {
+            return false;
+        }
+        let mut ids: Vec<Id> = gone.into_iter().map(|(id, _)| id).collect();
+        ids.dedup();
+        // The earlier versions in the copies keep them for as long as usual.
+        let bodies = ids.into_iter().map(|id| Body::Forget { id, everywhere: false }).collect();
+        if self.write(self.store.events("paios", now, bodies)).is_err() {
+            return false;
+        }
+        self.erase = true;
+        self.erase_forgotten();
+        true
+    }
+
+    /// The notes that will be erased soon.
+    fn old(&self, access: &Access) -> String {
+        let all = Filter::default();
+        let mut rows: Vec<(u64, String)> = self
+            .store
+            .list(access, &all)
+            .filter_map(|d| {
+                let text = line(d.at, &d.note, text::cut(&d.note.text, EXCERPT), true);
+                self.erased_on(d)
+                    .map(|on| (on, format!("{} until {}: {text}", self.store.short(&d.id), time::date(on))))
+            })
+            .collect();
+        rows.sort();
+        if rows.is_empty() {
+            return "no note will be erased in the next 30 days".into();
+        }
+        rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>().join("\n")
+    }
+
     /// Pins a note, for it never to be old, or locks it against changes.
     fn mark(&mut self, access: &Access, r: &Json) -> Answer {
         let on = |k: &str| r.get(k).and_then(Json::bool);
@@ -496,7 +645,7 @@ impl Service {
             }
             Some("search" | "read" | "query" | "notes") => {
                 std::mem::swap(&mut self.store, &mut past);
-                let answer = self.answer(access, r);
+                let answer = self.run(access, r);
                 std::mem::swap(&mut self.store, &mut past);
                 answer
             }
@@ -521,6 +670,10 @@ impl Service {
                 ""
             };
             return Ok(self.nothing(access) + old);
+        }
+        // A weak match is a guess, not a use.
+        if strength != Strength::Weak {
+            self.seen.extend(found.iter().map(|f| f.doc.id));
         }
         let rows: Vec<(Id, String)> =
             found.iter().map(|f| (f.doc.id, line(f.doc.at, &f.doc.note, f.excerpt, filter.space.is_none()))).collect();
@@ -552,6 +705,7 @@ impl Service {
             if docs.len() > 1 {
                 let _ = writeln!(out, "conflict: {} versions, save one with replaces={id}", docs.len());
             }
+            self.seen.extend(docs.iter().map(|d| d.id));
             for d in docs {
                 let n = &d.note;
                 let _ = write!(out, "{id} {} by {}", time::date(d.at), d.by);
@@ -616,6 +770,7 @@ impl Service {
             let limit = number(r, "limit")?.unwrap_or(ROWS).clamp(1, 1000);
             let mut all: Vec<&Doc> = q.matches(&self.store, access).collect();
             all.sort_by_key(|d| std::cmp::Reverse(d.at));
+            self.seen.extend(all.iter().take(limit).map(|d| d.id));
             for d in all.iter().take(limit) {
                 let n = text::cut(&d.note.text, EXCERPT);
                 let space = q.filter.space.as_ref();
@@ -703,6 +858,9 @@ impl Service {
         {
             let Json::Obj(mut f) = event::export(&d.id, d.at, &d.by, &d.note) else { unreachable!() };
             f.push(("v".into(), u64::from(self.store.versions(&d.id)).into()));
+            if let Some(on) = self.erased_on(d) {
+                f.push(("erase".into(), on.into()));
+            }
             for (k, on) in [("pinned", self.store.is_pinned(&d.id)), ("locked", self.store.is_locked(&d.id))] {
                 if on {
                     f.push((k.into(), true.into()));
@@ -744,6 +902,11 @@ impl Service {
         if self.store.conflicts() > 0 {
             let _ = write!(out, ", {} in conflict", self.store.conflicts());
         }
+        let owner = Access { private: true, ..Access::owner() };
+        match self.store.list(&owner, &Filter::default()).filter(|d| self.erased_on(d).is_some()).count() {
+            0 => {}
+            n => drop(write!(out, "\nold notes to be erased soon: {n}, see: paios old")),
+        }
         match self.store.skills.waiting().count() {
             0 => {}
             n => drop(write!(out, "\nskills proposed by AIs: {n}, see: paios skills")),
@@ -753,6 +916,15 @@ impl Service {
         }
         out
     }
+}
+
+/// `365d` or `off`, in seconds.
+fn erase_time(s: &str) -> Result<Option<u64>, String> {
+    if s == "off" {
+        return Ok(None);
+    }
+    let time = crate::args::duration(s)?.as_secs();
+    if time < 60 * 86400 { Err("erase old notes after 60d or more, or off".into()) } else { Ok(Some(time)) }
 }
 
 /// Turns records into events, on every processor.

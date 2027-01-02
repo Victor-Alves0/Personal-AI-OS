@@ -70,6 +70,10 @@ paios: one memory for all your AIs
   paios config aging less|hide|off       in the search, old notes weigh a little less,
                                          are left out, or are like the others
   paios config old 30d                   after how long a note is old
+  paios config erase 365d|off            erases a note that nobody used for this long,
+                                         in all your computers. Never the pinned, the
+                                         locked, the profile or those with figures
+  paios old                              those to be erased in the next 30 days
   paios pin ID           [--off]         this note never gets old
   paios protect ID       [--off]         nobody edits or forgets it, not even an AI.
                                          --off asks for the password
@@ -458,6 +462,11 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             let f = vec![("id".into(), id.into()), ("everywhere".into(), everywhere.into())];
             Ok(ask(&place, "forget", f, private)?)
         }
+        "old" => {
+            let private = a.flag("private");
+            a.end()?;
+            Ok(ask(&place, "old", vec![], private)?)
+        }
         command @ ("pin" | "protect") => {
             let (id, private, off) = (a.text()?, a.flag("private"), a.flag("off"));
             a.end()?;
@@ -516,6 +525,17 @@ fn ask(place: &Place, op: &str, mut fields: Vec<(String, Json)>, private: bool) 
 fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
     let words = std::mem::take(&mut a.rest);
     a.end()?;
+    // In the vault, because it must be the same in every computer.
+    if let [name, value] = &words[..]
+        && name == "erase"
+    {
+        let mut c = place.client()?;
+        let f = || vec![("value".into(), value.as_str().into())];
+        return match c.ask("choose", f()) {
+            Err(e) if e == "missing password" => Ok(c.ask("choose", f().into_iter().chain([password()?]).collect())?),
+            other => Ok(other?),
+        };
+    }
     let dir = place.private()?;
     let mut s = Settings::load(&dir)?;
     match &words[..] {
@@ -536,7 +556,7 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         }
         _ => {
             return Err(Fail::Usage(
-                "config takes idle, max, versions, sessions, profile, aging, old or window, and a value".into(),
+                "config takes idle, max, versions, sessions, profile, aging, old, erase or window, and a value".into(),
             ));
         }
     }

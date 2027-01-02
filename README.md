@@ -158,7 +158,8 @@ paios allow claude --for 10m       # asks for the password, then Claude can see 
 
 ### Old notes
 
-- **What happens to them**: `paios config aging less` makes old notes weigh a little less in the search (the default), `hide` leaves them out, and `off` treats all alike. `paios config old 90d` says when a note is old. No note is ever erased for being old.
+- **What happens to them**: `paios config aging less` makes old notes weigh a little less in the search (the default), `hide` leaves them out, and `off` treats all alike. `paios config old 90d` says when a note is old.
+- **A note that nobody used for a year is erased.** Using is writing it, opening it, or you or an AI finding it in a search. You are told 30 days before, on the home screen, in `paios status` and in `paios old`. Pinned and locked notes, the profile and notes with figures always stay. `paios config erase 730d` changes the time and `paios config erase off` turns it off, in all your computers.
 - **Pin** a note, and it never gets old: `paios pin ID`.
 - **Lock** a note, and nobody edits or forgets it, not even an AI: `paios protect ID`. Unlocking asks for the password.
 

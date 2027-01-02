@@ -262,6 +262,7 @@ impl Session {
             *guard(&self.used) = Moment::now();
         }
         let hidden = !private && guard(&self.service).as_ref().is_some_and(Service::has_private);
+        let erase = guard(&self.service).as_ref().map_or(String::new(), |s| s.erase_choice().into());
         let allowed = guard(&self.allowed).clone().into_keys().filter(|n| self.is_allowed(n));
         // While a slow copy is going on, its place has nothing to say.
         let last = self.copying.try_lock().map(|c| self.current(&c.last));
@@ -279,6 +280,7 @@ impl Session {
             ("changes", self.changes.load(Relaxed).into()),
             ("private", private.into()),
             ("hidden", hidden.into()),
+            ("erase", erase.into()),
             ("allowed", Json::Arr(allowed.map(Json::Str).collect())),
             ("copies", copies),
         ]);
@@ -296,6 +298,11 @@ impl Session {
         skills();
         loop {
             self.copy(Why::Time);
+            // After hearing what the other computers changed.
+            if guard(&self.service).as_mut().is_some_and(|s| s.tidy(&self.dir)) {
+                self.changes.fetch_add(1, Relaxed);
+                *guard(&self.changed.0) = true;
+            }
             skills();
             let (flag, bell) = &self.changed;
             let waiting = bell.wait_timeout_while(guard(flag), LOOK, |changed| !*changed);
@@ -534,6 +541,7 @@ impl Session {
                         if op != Some("status") {
                             *guard(&self.used) = Moment::now();
                         }
+                        let mut wrote = false;
                         let a = self.access(&access, is_client, &r).and_then(|access| {
                             if let (false, Some(day)) = (is_client, r.get("at").and_then(Json::str)) {
                                 return self.past(&access, &r, day);
@@ -542,6 +550,13 @@ impl Session {
                                 Some("search") => Settings::load(&self.dir)?.aging()?,
                                 _ => Default::default(),
                             };
+                            // The same for erasing more than now.
+                            if op == Some("choose") {
+                                let less = guard(&self.service).as_ref().is_some_and(|s| s.erases_less(&r));
+                                if !less {
+                                    self.check(r.get("password").and_then(Json::str).ok_or("missing password")?)?;
+                                }
+                            }
                             // Locking is free, and unlocking is not: an AI that
                             // runs commands passes for the person.
                             if op == Some("mark") && r.get("locked").and_then(Json::bool) == Some(false) {
@@ -550,10 +565,18 @@ impl Session {
                             let mut service = guard(&self.service);
                             let service = service.as_mut().ok_or("locked")?;
                             service.aging = aging;
-                            service.answer(&access, &r)
+                            let (answer, used) = service.answer(&access, &r);
+                            wrote = used;
+                            answer
                         });
+                        if wrote {
+                            self.saved();
+                        }
                         if a.is_ok()
-                            && matches!(op, Some("remember" | "forget" | "import" | "revert" | "folder" | "mark"))
+                            && matches!(
+                                op,
+                                Some("remember" | "forget" | "import" | "revert" | "folder" | "mark" | "choose")
+                            )
                         {
                             self.saved();
                         }

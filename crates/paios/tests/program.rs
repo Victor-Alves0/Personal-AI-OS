@@ -1145,3 +1145,76 @@ fn old_and_repeated_notes() {
     assert!(h.ok(&format!("join {b} {a}"), "").contains(&format!("joined in {b}")));
     assert!(h.ok(&format!("read {b}"), "").contains("each Monday"));
 }
+
+#[test]
+fn very_old_notes_are_erased_after_a_notice() {
+    fn find(d: &std::path::Path, name: &str) -> Option<PathBuf> {
+        std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()).find_map(|p| match p.is_dir() {
+            true => find(&p, name),
+            false => p.ends_with(name).then_some(p),
+        })
+    }
+    let h = Home::new("erase");
+    h.unlock();
+    let all = [
+        r#"{"text":"the gym code is 12","at":1500000000}"#,
+        r#"{"text":"allergic to peanuts","at":1500000000}"#,
+        r#"{"text":"rent","data":{"amount":9},"at":1500000000}"#,
+        r#"{"text":"short answers","space":"profile","at":1500000000}"#,
+        r#"{"text":"wifi is blue","at":1500000000}"#,
+        r#"{"text":"parking on level three","at":1500000000}"#,
+        r#"{"text":"the locked one","at":1500000000}"#,
+    ];
+    h.ok("import -", &format!("{}\n", all.join("\n")));
+    h.ok("remember something new", "");
+    for (word, mark) in [("peanuts", "pin"), ("locked", "protect")] {
+        let found = h.ok(&format!("search {word}"), "");
+        h.ok(&format!("{mark} {}", found.lines().last().unwrap().split(' ').next().unwrap()), "");
+    }
+    // What is used stays: found by an AI, or read.
+    h.ok("connect robot", "");
+    assert!(h.mcp("robot", &[("search", r#"{"text":"wifi"}"#)])[0].contains("blue"));
+    let old = h.ok("old", "");
+    let parking = old.lines().find(|l| l.contains("parking")).unwrap().split(' ').next().unwrap();
+    h.ok(&format!("read {parking}"), "");
+    let old = h.ok("old", "");
+    assert!(old.lines().count() == 1 && old.contains("gym code"), "{old}");
+    assert!(h.ok("status", "").contains("erased soon: 1"));
+    // Erasing more takes the password, and less does not.
+    assert!(
+        h.run(&["config", "erase", "5d"], "").2.contains("60d or more")
+            || h.run(&["config", "erase", "5d"], "x\n").0 != 0
+    );
+    h.ok("config erase off", "");
+    assert!(h.ok("old", "").contains("no note"));
+    assert_eq!(h.run(&["config", "erase", "90d"], "wrong one\n").2, "wrong password");
+    h.ok("config erase 90d", "correct horse\n");
+
+    // Opened again: told today, and nothing is erased yet.
+    let count = || h.ok("query --count", "");
+    h.ok("lock", "");
+    h.unlock();
+    let began = Instant::now();
+    let waiting = loop {
+        if let Some(p) = find(&h.0, "old.json") {
+            break p;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "not announced");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(count(), "8");
+    // As if it had been told long ago.
+    h.ok("lock", "");
+    let text = std::fs::read_to_string(&waiting).unwrap();
+    let (start, _) = text.rsplit_once(':').unwrap();
+    std::fs::write(&waiting, format!("{start}:1500000000}}")).unwrap();
+    h.unlock();
+    while count() != "7" {
+        assert!(began.elapsed() < Duration::from_secs(40), "not erased");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!h.ok("export", "").contains("gym"));
+    for kept in ["peanuts", "rent", "short answers", "locked", "something new", "wifi", "parking"] {
+        assert!(h.ok("export", "").contains(kept), "{kept}");
+    }
+}

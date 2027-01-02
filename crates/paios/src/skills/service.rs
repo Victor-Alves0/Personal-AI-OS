@@ -360,7 +360,7 @@ impl Service {
                 let mut out: Vec<String> = skills.iter().map(|s| self.read_skill(access, s, from)).collect();
                 if !notes.is_empty() {
                     let ids = Json::Arr(notes.into_iter().map(Json::Str).collect());
-                    out.push(self.answer(access, &object([("op", "read".into()), ("ids", ids)])).unwrap_or_else(|e| e));
+                    out.push(self.run(access, &object([("op", "read".into()), ("ids", ids)])).unwrap_or_else(|e| e));
                 }
                 Some(Ok(out.join("\n")))
             }
