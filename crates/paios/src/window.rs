@@ -82,10 +82,19 @@ pub fn forget(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(REST_FILE));
 }
 
+fn lock_file(dir: &Path) -> Option<File> {
+    File::options().create(true).truncate(false).read(true).write(true).open(dir.join(BUSY_FILE)).ok()
+}
+
 /// Held by the only window there may be.
 fn hold(dir: &Path) -> Option<File> {
-    let file = File::options().create(true).truncate(false).write(true).open(dir.join(BUSY_FILE)).ok()?;
-    file.try_lock().ok().map(|()| file)
+    lock_file(dir).filter(|f| f.try_lock().is_ok())
+}
+
+/// That there is no window, for as long as the answer is kept. Shared, so
+/// that two bridges looking at once do not take each other for a window.
+fn nobody(dir: &Path) -> Option<File> {
+    lock_file(dir).filter(|f| f.try_lock_shared().is_ok())
 }
 
 /// How long the window waits, if this AI may make it appear.
@@ -104,8 +113,8 @@ pub fn ask(place: &Place, client: &str, tired: &Cell<Option<Instant>>) -> Result
     allowed(place, &dir, client).ok_or(LOCKED)?;
     let screen = screen::screen().ok_or(LOCKED)?;
     let mut window = None;
-    if let Some(free) = hold(&dir) {
-        // Read while holding it: a window that begins writes here at once.
+    if let Some(free) = nobody(&dir) {
+        // Read while keeping it: a window that begins writes here at once.
         let rest = Rest::load(&dir).filter(Rest::active);
         drop(free);
         if rest.is_some() {
@@ -130,7 +139,7 @@ fn wait(place: &Place, dir: &Path, window: Option<JoinHandle<()>>, patience: Dur
     let began = Instant::now();
     loop {
         // Looked at before the vault, which may open between the two.
-        let over = window.as_ref().is_none_or(JoinHandle::is_finished) && hold(dir).is_some();
+        let over = window.as_ref().is_none_or(JoinHandle::is_finished) && nobody(dir).is_some();
         if let Ok(c) = place.client() {
             return Ok(c);
         }
@@ -336,7 +345,11 @@ mod tests {
         let nowhere = Place { root: dir.join("none"), state: dir.clone() };
         let soon = Duration::from_millis(300);
         let said = |r: Result<Client, &'static str>| r.err();
+        let looking = nobody(&dir).unwrap();
+        assert!(nobody(&dir).is_some() && hold(&dir).is_none());
+        drop(looking);
         let held = hold(&dir).unwrap();
+        assert!(nobody(&dir).is_none());
         assert_eq!(said(wait(&nowhere, &dir, None, soon)), Some(SHOWING));
         drop(held);
         assert_eq!(said(wait(&nowhere, &dir, None, soon)), Some(REFUSED));
