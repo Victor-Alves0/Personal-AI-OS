@@ -70,7 +70,7 @@ paios: one memory for all your AIs
   paios config aging less|hide|off       in the search, old notes weigh a little less,
                                          are left out, or are like the others
   paios config old 30d                   after how long a note is old
-  paios config erase 365d|off            erases a note that nobody changed for this long,
+  paios config erase 365d|off            erases a note that nobody used for this long,
                                          in all your computers. Never the pinned, the
                                          locked, the profile or those with figures
   paios old                              those to be erased in the next 30 days

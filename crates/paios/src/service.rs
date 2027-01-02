@@ -26,7 +26,10 @@ const EXCERPT: usize = 160;
 pub(crate) const READ_BYTES: usize = 8000;
 const ROWS: usize = 20;
 
-/// A note that nobody changed for this long is erased, unless the person says
+/// A use is written only if the last one is older than this, so that reading
+/// costs nearly nothing.
+const USED_AGAIN: u64 = 30 * 86400;
+/// A note that nobody used for this long is erased, unless the person says
 /// otherwise.
 const ERASE: &str = "365d";
 /// How long before that the person is told.
@@ -48,6 +51,8 @@ pub struct Service {
     pub aging: Aging,
     /// Since when the person has been told that each note will be erased.
     told: HashMap<Id, u64>,
+    /// What the current request handed over.
+    seen: Vec<Id>,
 }
 
 /// A session that was kept for as long as the person wanted.
@@ -106,6 +111,7 @@ impl Service {
             imported: HashMap::new(),
             problems,
             aging: Aging::Nothing,
+            seen: Vec::new(),
             told: HashMap::new(),
         };
         s.erase_forgotten();
@@ -127,6 +133,7 @@ impl Service {
                     return !store.is_forgotten(&s.id) && store.secrets.is_current(clock, &s);
                 }
                 Some(Event { clock, body: Body::Mark(m), .. }) => return store.is_current_mark(clock, &m),
+                Some(Event { at, body: Body::Seen(ids), .. }) => return store.is_current_seen(at, &ids),
                 Some(Event { at, body: Body::Used(_), .. }) => return at + KEPT > now,
                 Some(Event { clock, body: Body::Use(u), .. }) => return store.skills.is_current_use(clock, &u),
                 // What is not understood is kept.
@@ -188,7 +195,28 @@ impl Service {
         }
     }
 
-    pub fn answer(&mut self, access: &Access, request: &Json) -> Answer {
+    /// The answer, and whether it left something new in the vault about what
+    /// was used.
+    pub fn answer(&mut self, access: &Access, request: &Json) -> (Answer, bool) {
+        self.seen.clear();
+        let answer = self.run(access, request);
+        let (ids, now) = (std::mem::take(&mut self.seen), now());
+        if ids.is_empty() {
+            return (answer, false);
+        }
+        let mut ids: Vec<Id> = self
+            .store
+            .list(access, &Filter::default())
+            .filter(|d| ids.contains(&d.id) && self.store.last_use(d) + USED_AGAIN < now)
+            .map(|d| d.id)
+            .collect();
+        ids.dedup();
+        // If it fails, the answer is still good.
+        let wrote = !ids.is_empty() && self.write(self.store.events("paios", now, vec![Body::Seen(ids)])).is_ok();
+        (answer, wrote)
+    }
+
+    pub(crate) fn run(&mut self, access: &Access, request: &Json) -> Answer {
         if let Some(answer) = self.about_skills(access, request) {
             return answer;
         }
@@ -211,6 +239,11 @@ impl Service {
             "folder" => self.folder(access, request),
             "mark" => self.mark(access, request),
             "old" => Ok(self.old(access)),
+            "seen" => {
+                let id = self.store.resolve(access, need(request, "id")?).map_err(|e| e.to_string())?;
+                self.seen.push(id);
+                Ok(String::new())
+            }
             "choose" => self.choose(request),
             "profile" => Ok(self.profile(access, need(request, "project")?).unwrap_or_default()),
             "status" => Ok(self.status()),
@@ -453,7 +486,7 @@ impl Service {
     /// When a note will be erased, if that is near. Figures keep their value,
     /// sessions have their own time, and the profile lasts.
     fn erased_on(&self, d: &Doc) -> Option<u64> {
-        let end = d.at.saturating_add(self.erase_after()?);
+        let end = self.store.last_use(d).saturating_add(self.erase_after()?);
         let n = &d.note;
         let stays = !n.data.is_empty()
             || record::is_session(n)
@@ -612,7 +645,7 @@ impl Service {
             }
             Some("search" | "read" | "query" | "notes") => {
                 std::mem::swap(&mut self.store, &mut past);
-                let answer = self.answer(access, r);
+                let answer = self.run(access, r);
                 std::mem::swap(&mut self.store, &mut past);
                 answer
             }
@@ -637,6 +670,10 @@ impl Service {
                 ""
             };
             return Ok(self.nothing(access) + old);
+        }
+        // A weak match is a guess, not a use.
+        if strength != Strength::Weak {
+            self.seen.extend(found.iter().map(|f| f.doc.id));
         }
         let rows: Vec<(Id, String)> =
             found.iter().map(|f| (f.doc.id, line(f.doc.at, &f.doc.note, f.excerpt, filter.space.is_none()))).collect();
@@ -668,6 +705,7 @@ impl Service {
             if docs.len() > 1 {
                 let _ = writeln!(out, "conflict: {} versions, save one with replaces={id}", docs.len());
             }
+            self.seen.extend(docs.iter().map(|d| d.id));
             for d in docs {
                 let n = &d.note;
                 let _ = write!(out, "{id} {} by {}", time::date(d.at), d.by);
@@ -732,6 +770,7 @@ impl Service {
             let limit = number(r, "limit")?.unwrap_or(ROWS).clamp(1, 1000);
             let mut all: Vec<&Doc> = q.matches(&self.store, access).collect();
             all.sort_by_key(|d| std::cmp::Reverse(d.at));
+            self.seen.extend(all.iter().take(limit).map(|d| d.id));
             for d in all.iter().take(limit) {
                 let n = text::cut(&d.note.text, EXCERPT);
                 let space = q.filter.space.as_ref();

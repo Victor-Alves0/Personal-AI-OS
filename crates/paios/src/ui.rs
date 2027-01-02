@@ -49,7 +49,8 @@ Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-or
 Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n";
 
 /// What goes to the vault's process as it came.
-const PASSED: [&str; 16] = [
+const PASSED: [&str; 17] = [
+    "seen",
     "choose",
     "mark",
     "secrets",

@@ -143,6 +143,8 @@ pub enum Body {
     Used(Used),
     /// The most recent one for each note wins.
     Mark(Mark),
+    /// These notes were used. Written at most once a month for each.
+    Seen(Vec<Id>),
     /// Something that the person decided for all their computers. The most
     /// recent one for each name wins.
     Choice {
@@ -206,6 +208,7 @@ impl Event {
                 put("files", skill::files_json(skill.files()));
             }
             Body::Secret(s) => f.append(&mut s.fields()),
+            Body::Seen(ids) => put("seen", ids.iter().map(Id::text).collect::<Vec<_>>().join(",").into()),
             Body::Choice { name, value } => {
                 put("choice", name.as_str().into());
                 put("value", value.as_str().into());
@@ -252,6 +255,9 @@ impl Event {
         } else if let Some(id) = id("secret") {
             known.extend(Secret::FIELDS);
             Body::Secret(Secret::from(id, &j)?)
+        } else if let Some(ids) = j.get("seen").and_then(Json::str) {
+            known.push("seen");
+            Body::Seen(ids.split(',').filter_map(Id::parse).collect())
         } else if let Some(name) = j.get("choice").and_then(Json::str) {
             known.extend(["choice", "value"]);
             Body::Choice { name: name.into(), value: j.get("value").and_then(Json::str).unwrap_or("").into() }
@@ -394,6 +400,7 @@ mod tests {
             Body::Skill { id, replaces: replaces.clone(), waiting: false, skill: skill.clone() },
             Body::Skill { id, replaces: vec![], waiting: true, skill },
             Body::Use(Use { name: "a".into(), ais: [("x".into(), true), ("y".into(), false)].into(), rest: true }),
+            Body::Seen(vec![id, id]),
             Body::Choice { name: "erase".into(), value: "off".into() },
             Body::Mark(Mark { id, pinned: true, locked: false }),
             Body::Used(Used { name: "a".into(), what: "GET https://a.b".into(), result: "200".into() }),

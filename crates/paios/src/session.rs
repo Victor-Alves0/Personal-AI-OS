@@ -541,6 +541,7 @@ impl Session {
                         if op != Some("status") {
                             *guard(&self.used) = Moment::now();
                         }
+                        let mut wrote = false;
                         let a = self.access(&access, is_client, &r).and_then(|access| {
                             if let (false, Some(day)) = (is_client, r.get("at").and_then(Json::str)) {
                                 return self.past(&access, &r, day);
@@ -564,8 +565,13 @@ impl Session {
                             let mut service = guard(&self.service);
                             let service = service.as_mut().ok_or("locked")?;
                             service.aging = aging;
-                            service.answer(&access, &r)
+                            let (answer, used) = service.answer(&access, &r);
+                            wrote = used;
+                            answer
                         });
+                        if wrote {
+                            self.saved();
+                        }
                         if a.is_ok()
                             && matches!(
                                 op,

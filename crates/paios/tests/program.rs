@@ -1161,6 +1161,8 @@ fn very_old_notes_are_erased_after_a_notice() {
         r#"{"text":"allergic to peanuts","at":1500000000}"#,
         r#"{"text":"rent","data":{"amount":9},"at":1500000000}"#,
         r#"{"text":"short answers","space":"profile","at":1500000000}"#,
+        r#"{"text":"wifi is blue","at":1500000000}"#,
+        r#"{"text":"parking on level three","at":1500000000}"#,
         r#"{"text":"the locked one","at":1500000000}"#,
     ];
     h.ok("import -", &format!("{}\n", all.join("\n")));
@@ -1169,6 +1171,12 @@ fn very_old_notes_are_erased_after_a_notice() {
         let found = h.ok(&format!("search {word}"), "");
         h.ok(&format!("{mark} {}", found.lines().last().unwrap().split(' ').next().unwrap()), "");
     }
+    // What is used stays: found by an AI, or read.
+    h.ok("connect robot", "");
+    assert!(h.mcp("robot", &[("search", r#"{"text":"wifi"}"#)])[0].contains("blue"));
+    let old = h.ok("old", "");
+    let parking = old.lines().find(|l| l.contains("parking")).unwrap().split(' ').next().unwrap();
+    h.ok(&format!("read {parking}"), "");
     let old = h.ok("old", "");
     assert!(old.lines().count() == 1 && old.contains("gym code"), "{old}");
     assert!(h.ok("status", "").contains("erased soon: 1"));
@@ -1194,19 +1202,19 @@ fn very_old_notes_are_erased_after_a_notice() {
         assert!(began.elapsed() < Duration::from_secs(20), "not announced");
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(count(), "6");
+    assert_eq!(count(), "8");
     // As if it had been told long ago.
     h.ok("lock", "");
     let text = std::fs::read_to_string(&waiting).unwrap();
     let (start, _) = text.rsplit_once(':').unwrap();
     std::fs::write(&waiting, format!("{start}:1500000000}}")).unwrap();
     h.unlock();
-    while count() != "5" {
+    while count() != "7" {
         assert!(began.elapsed() < Duration::from_secs(40), "not erased");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(!h.ok("export", "").contains("gym"));
-    for kept in ["peanuts", "rent", "short answers", "locked", "something new"] {
+    for kept in ["peanuts", "rent", "short answers", "locked", "something new", "wifi", "parking"] {
         assert!(h.ok("export", "").contains(kept), "{kept}");
     }
 }

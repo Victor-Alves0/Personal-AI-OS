@@ -34,7 +34,7 @@ const LANGUAGES = {
       No: "Não",
       "No secrets": "Nenhum segredo",
       "Secret saved": "Segredo salvo",
-      "Erase notes not changed for": "Apagar notas sem mudança há",
+      "Erase notes not used for": "Apagar notas sem uso há",
       "Erase old notes": "Apagar notas antigas",
       "Erased on": "Será apagada em",
       "Old notes to be erased soon": "Notas antigas que serão apagadas em breve",

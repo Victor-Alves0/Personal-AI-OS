@@ -78,12 +78,13 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 
 **By default, age only decides between similar results.** In the search a note loses 5% of its score in a month and never more than 10%, so one that is 12% better always wins, however old. Correcting a note makes it recent again. The folder `profile` and pinned notes do not age. The person can change the time (`paios config old`), leave old notes out of the search (`paios config aging hide`), which then says so when it finds nothing and still reaches them by date, or turn it all off.
 
-**A note that nobody changed for a year is erased**, unless the person chooses another time or `off`. Pinned and locked notes, the profile, sessions, which have their own time, and notes with figures are not.
+**A note that nobody used for a year is erased**, unless the person chooses another time or `off`. Pinned and locked notes, the profile, sessions, which have their own time, and notes with figures are not.
 
 - **First a notice, for 30 days**: on the home screen, in `paios status` and in `paios old`. The 30 days count from when this computer saw the note waiting, so importing old notes, or a wrong clock, erases nothing at once.
 - **The choice is in the vault**, or one computer would erase what another was told to keep. Erasing sooner takes the password.
 - The earlier versions in the copies still have the note, for as long as they keep any. Without copies, it is gone.
-- Reading does not count as a change, so **a fact that is true, used and never edited is erased too, if nobody pins it**. A change made in a computer that did not meet the others for months does not save the note either. What is read is not counted ([study 007](../research/007-lethe.md#3-counting-what-is-read)).
+- **Using a note is writing it, opening it, or receiving it from a search, a list or a read**, by an AI or by the person. A weak match, a count and an export are not uses. The use goes into the vault, for the other computers to know, and only if the last one is more than 30 days old: at most 12 small records a year for each note. It does not change the order of the search ([study 007](../research/007-lethe.md#3-counting-what-is-read)).
+- A use in a computer that did not meet the others for months does not save the note.
 
 **A locked note is not edited, joined or forgotten** by an AI or by the person, until it is unlocked with the password. The lock and the pin are records apart from the note, so an edit does not lose them and no AI can set them through the bridge. Two computers that change a note before they meet can still bring a conflict.
 
