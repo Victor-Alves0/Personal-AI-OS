@@ -76,7 +76,14 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 
 ### Old and repeated notes
 
-**By default, age only decides between similar results.** In the search a note loses 5% of its score in a month and never more than 10%, so one that is 12% better always wins, however old. Correcting a note makes it recent again. The folder `profile` and pinned notes do not age. The person can change the time (`paios config old`), leave old notes out of the search (`paios config aging hide`), which then says so when it finds nothing and still reaches them by date, or turn it all off. Nothing is erased for being old. What is read is not counted ([study 007](../research/007-lethe.md#3-counting-what-is-read)).
+**By default, age only decides between similar results.** In the search a note loses 5% of its score in a month and never more than 10%, so one that is 12% better always wins, however old. Correcting a note makes it recent again. The folder `profile` and pinned notes do not age. The person can change the time (`paios config old`), leave old notes out of the search (`paios config aging hide`), which then says so when it finds nothing and still reaches them by date, or turn it all off.
+
+**A note that nobody changed for a year is erased**, unless the person chooses another time or `off`. Pinned and locked notes, the profile, sessions, which have their own time, and notes with figures are not.
+
+- **First a notice, for 30 days**: on the home screen, in `paios status` and in `paios old`. The 30 days count from when this computer saw the note waiting, so importing old notes, or a wrong clock, erases nothing at once.
+- **The choice is in the vault**, or one computer would erase what another was told to keep. Erasing sooner takes the password.
+- The earlier versions in the copies still have the note, for as long as they keep any. Without copies, it is gone.
+- Reading does not count as a change, so **a fact that is true, used and never edited is erased too, if nobody pins it**. A change made in a computer that did not meet the others for months does not save the note either. What is read is not counted ([study 007](../research/007-lethe.md#3-counting-what-is-read)).
 
 **A locked note is not edited, joined or forgotten** by an AI or by the person, until it is unlocked with the password. The lock and the pin are records apart from the note, so an edit does not lose them and no AI can set them through the bridge. Two computers that change a note before they meet can still bring a conflict.
 
@@ -421,6 +428,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D19 | Small loss by age; repeated notes only proposed | Counting readings; strong forgetting; joining by itself | Nothing is lost, and nothing is written when reading ([study 007](../research/007-lethe.md)) | Old notes still get in the way |
 | D20 | Password window as a page, in the person's browser | Dialogs of each system; a window of our own | One way for the three systems, with the protections that the screens already had | The systems offer a prompt that other programs cannot imitate |
 | D21 | Skills as real files in the folder of each AI, and through the bridge for the others | Only the bridge; links to one folder; the folder that several AIs share | Works as each AI expects, with scripts and with the vault closed, and the person chooses for each | One AI stops reading its own folder |
+| D23 | Old notes are erased by default, after a notice | Never; only when asked | Chosen by the owner of the project: the memory stays small without work, and pinning is one press | People lose what they wanted |
 | D22 | Secrets added by the vault, in a place that the person chose | Giving them to the AI; a mark replaced anywhere; a proxy that opens encrypted traffic | The AI never has it, and nothing is installed between the person and the sites | The terminal needs the same guarantee |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 

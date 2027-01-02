@@ -2255,6 +2255,25 @@ dialog.shelf {
     padding: 0 14px;
   }
 }
+/* Old notes that will be erased. */
+.soon {
+  margin-bottom: 14px;
+}
+.soon summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 0 16px;
+  cursor: pointer;
+  list-style: none;
+}
+.soon details > .li {
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+  border-top: 1px solid #292929;
+}
 /* secrets */
 .keys .li {
   flex-wrap: wrap;

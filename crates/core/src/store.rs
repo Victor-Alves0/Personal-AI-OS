@@ -136,6 +136,7 @@ pub struct Store {
     pub skills: Skills,
     pub secrets: Secrets,
     marks: HashMap<Id, (u64, VersionId, Mark)>,
+    choices: HashMap<String, (u64, VersionId, String)>,
 }
 
 fn is_name(s: &str) -> bool {
@@ -226,6 +227,13 @@ impl Store {
             Body::Secret(s) => {
                 if !self.forgotten.contains(&s.id) {
                     self.secrets.place(version, event.clock, s);
+                }
+                Vec::new()
+            }
+            Body::Choice { name, value } => {
+                let new = (event.clock, version);
+                if self.choices.get(&name).is_none_or(|(c, v, _)| (*c, *v) < new) {
+                    self.choices.insert(name, (new.0, new.1, value));
                 }
                 Vec::new()
             }
@@ -351,6 +359,11 @@ impl Store {
 
     pub fn versions(&self, id: &Id) -> u32 {
         self.versions.get(id).copied().unwrap_or(0)
+    }
+
+    /// What the person decided for all their computers.
+    pub fn choice(&self, name: &str) -> Option<&str> {
+        self.choices.get(name).map(|(_, _, value)| value.as_str())
     }
 
     pub fn is_pinned(&self, id: &Id) -> bool {

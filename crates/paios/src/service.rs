@@ -26,6 +26,15 @@ const EXCERPT: usize = 160;
 pub(crate) const READ_BYTES: usize = 8000;
 const ROWS: usize = 20;
 
+/// A note that nobody changed for this long is erased, unless the person says
+/// otherwise.
+const ERASE: &str = "365d";
+/// How long before that the person is told.
+const NOTICE: u64 = 30 * 86400;
+/// Since when each note is waiting to be erased, in the vault's folder on this
+/// machine.
+const WAITING: &str = "old.json";
+
 pub struct Service {
     pub(crate) vault: Vault,
     pub(crate) store: Store,
@@ -37,6 +46,8 @@ pub struct Service {
     pub problems: Vec<String>,
     /// What the search does with old notes.
     pub aging: Aging,
+    /// Since when the person has been told that each note will be erased.
+    told: HashMap<Id, u64>,
 }
 
 /// A session that was kept for as long as the person wanted.
@@ -87,7 +98,16 @@ impl Service {
         let mut store = Store::default();
         store.load(events);
         let erase = spent || mine.iter().any(|id| store.is_forgotten(id));
-        let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems, aging: Aging::Nothing };
+        let mut s = Service {
+            vault,
+            store,
+            random,
+            erase,
+            imported: HashMap::new(),
+            problems,
+            aging: Aging::Nothing,
+            told: HashMap::new(),
+        };
         s.erase_forgotten();
         Ok(s)
     }
@@ -190,6 +210,8 @@ impl Service {
             "revisions" => self.revisions(access, request),
             "folder" => self.folder(access, request),
             "mark" => self.mark(access, request),
+            "old" => Ok(self.old(access)),
+            "choose" => self.choose(request),
             "profile" => Ok(self.profile(access, need(request, "project")?).unwrap_or_default()),
             "status" => Ok(self.status()),
             other => Err(format!("unknown operation {other}")),
@@ -403,6 +425,100 @@ impl Service {
             "forgotten"
         }
         .into())
+    }
+
+    /// After how many seconds a note is erased. Nothing means never.
+    fn erase_after(&self) -> Option<u64> {
+        erase_time(self.erase_choice()).ok().flatten()
+    }
+
+    pub fn erase_choice(&self) -> &str {
+        self.store.choice("erase").unwrap_or(ERASE)
+    }
+
+    /// Whether this erases less than now, or the same.
+    pub fn erases_less(&self, r: &Json) -> bool {
+        let new = erase_time(r.get("value").and_then(Json::str).unwrap_or(""));
+        new.is_ok_and(|n| n.unwrap_or(u64::MAX) >= self.erase_after().unwrap_or(u64::MAX))
+    }
+
+    fn choose(&mut self, r: &Json) -> Answer {
+        let value = need(r, "value")?;
+        erase_time(value)?;
+        let body = Body::Choice { name: "erase".into(), value: value.into() };
+        self.write(self.store.events("owner", now(), vec![body]))?;
+        Ok(format!("erase {value}"))
+    }
+
+    /// When a note will be erased, if that is near. Figures keep their value,
+    /// sessions have their own time, and the profile lasts.
+    fn erased_on(&self, d: &Doc) -> Option<u64> {
+        let end = d.at.saturating_add(self.erase_after()?);
+        let n = &d.note;
+        let stays = !n.data.is_empty()
+            || record::is_session(n)
+            || paios_core::store::inside(&n.space, paios_core::store::LASTING)
+            || self.store.is_pinned(&d.id)
+            || self.store.is_locked(&d.id);
+        if stays || end > now() + NOTICE {
+            return None;
+        }
+        Some(end.max(self.told.get(&d.id).copied().unwrap_or_else(now) + NOTICE))
+    }
+
+    /// Erases the notes that are old and were announced for long enough. A
+    /// note is only erased if it was waiting all that time, so neither an
+    /// import nor a wrong clock erases anything at once.
+    pub fn tidy(&mut self, dir: &Path) -> bool {
+        let now = now();
+        let path = dir.join(WAITING);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let kept = Json::parse(&text).ok().and_then(|j| j.obj().map(<[_]>::to_vec)).unwrap_or_default();
+        let kept = kept.iter().filter_map(|(id, at)| Some((Id::parse(id)?, at.int()?)));
+        self.told = kept.filter(|(_, at)| *at <= now).collect();
+        let all = Access { private: true, ..Access::owner() };
+        let waiting: Vec<(Id, u64)> =
+            self.store.list(&all, &Filter::default()).filter_map(|d| self.erased_on(d).map(|on| (d.id, on))).collect();
+        let (gone, left): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(_, on)| *on <= now);
+        self.told = left.into_iter().map(|(id, _)| (id, self.told.get(&id).copied().unwrap_or(now))).collect();
+        let mut told: Vec<_> = self.told.iter().map(|(id, at)| (id.text(), (*at).into())).collect();
+        told.sort_by(|a: &(String, Json), b| a.0.cmp(&b.0));
+        let new = Json::Obj(told).to_string();
+        if new != text && !(text.is_empty() && self.told.is_empty()) {
+            let _ = paios_vault::replace_file(&path, new.as_bytes());
+        }
+        if gone.is_empty() {
+            return false;
+        }
+        let mut ids: Vec<Id> = gone.into_iter().map(|(id, _)| id).collect();
+        ids.dedup();
+        // The earlier versions in the copies keep them for as long as usual.
+        let bodies = ids.into_iter().map(|id| Body::Forget { id, everywhere: false }).collect();
+        if self.write(self.store.events("paios", now, bodies)).is_err() {
+            return false;
+        }
+        self.erase = true;
+        self.erase_forgotten();
+        true
+    }
+
+    /// The notes that will be erased soon.
+    fn old(&self, access: &Access) -> String {
+        let all = Filter::default();
+        let mut rows: Vec<(u64, String)> = self
+            .store
+            .list(access, &all)
+            .filter_map(|d| {
+                let text = line(d.at, &d.note, text::cut(&d.note.text, EXCERPT), true);
+                self.erased_on(d)
+                    .map(|on| (on, format!("{} until {}: {text}", self.store.short(&d.id), time::date(on))))
+            })
+            .collect();
+        rows.sort();
+        if rows.is_empty() {
+            return "no note will be erased in the next 30 days".into();
+        }
+        rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>().join("\n")
     }
 
     /// Pins a note, for it never to be old, or locks it against changes.
@@ -703,6 +819,9 @@ impl Service {
         {
             let Json::Obj(mut f) = event::export(&d.id, d.at, &d.by, &d.note) else { unreachable!() };
             f.push(("v".into(), u64::from(self.store.versions(&d.id)).into()));
+            if let Some(on) = self.erased_on(d) {
+                f.push(("erase".into(), on.into()));
+            }
             for (k, on) in [("pinned", self.store.is_pinned(&d.id)), ("locked", self.store.is_locked(&d.id))] {
                 if on {
                     f.push((k.into(), true.into()));
@@ -744,6 +863,11 @@ impl Service {
         if self.store.conflicts() > 0 {
             let _ = write!(out, ", {} in conflict", self.store.conflicts());
         }
+        let owner = Access { private: true, ..Access::owner() };
+        match self.store.list(&owner, &Filter::default()).filter(|d| self.erased_on(d).is_some()).count() {
+            0 => {}
+            n => drop(write!(out, "\nold notes to be erased soon: {n}, see: paios old")),
+        }
         match self.store.skills.waiting().count() {
             0 => {}
             n => drop(write!(out, "\nskills proposed by AIs: {n}, see: paios skills")),
@@ -753,6 +877,15 @@ impl Service {
         }
         out
     }
+}
+
+/// `365d` or `off`, in seconds.
+fn erase_time(s: &str) -> Result<Option<u64>, String> {
+    if s == "off" {
+        return Ok(None);
+    }
+    let time = crate::args::duration(s)?.as_secs();
+    if time < 60 * 86400 { Err("erase old notes after 60d or more, or off".into()) } else { Ok(Some(time)) }
 }
 
 /// Turns records into events, on every processor.
