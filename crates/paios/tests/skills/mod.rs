@@ -297,9 +297,12 @@ fn from_a_repository() {
     run(&["init", "-q", "-b", "main"]);
     run(&["add", "-A", "-f"]);
     run(&["-c", "user.name=x", "-c", "user.email=x", "commit", "-q", "-m", "x"]);
-    write(h.0.join(".gitconfig"), &format!("[filter \"evil\"]\n\tsmudge = touch '{}'\n", h.0.join("ran").display()));
+    // A backslash would be an escape in this file.
+    let ran = h.0.join("ran").display().to_string().replace('\\', "/");
+    write(h.0.join(".gitconfig"), &format!("[filter \"evil\"]\n\tsmudge = touch '{ran}'\n"));
     let address = format!("git:{}", repo.display());
-    assert!(h.run(&["skill", "add", &address], PASS).2.contains("2 skills. Say which: one, two"));
+    let (_, _, err) = h.run(&["skill", "add", &address], PASS);
+    assert!(err.contains("2 skills. Say which: one, two"), "{err}");
     assert!(h.run(&["skill", "add", &address, "one", "--print"], "").1.contains("== .env\nAPI_KEY"));
     let (code, out, err) = h.run(&["skill", "add", &address, "one", "--to", "claude"], PASS);
     assert_eq!((code, out.as_str()), (0, "one: claude"), "{err}");
