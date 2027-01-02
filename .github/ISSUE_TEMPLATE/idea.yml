@@ -1,0 +1,25 @@
+name: Idea
+description: Something that is missing or could be better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "**Issues are public.** Use invented notes in examples, never your own."
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How it could work. You may leave this empty.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Help
+      options:
+        - label: I would like to build it
