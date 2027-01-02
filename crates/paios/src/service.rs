@@ -32,6 +32,8 @@ pub struct Service {
     /// What the notes of an import are called here, for those that cite them.
     imported: HashMap<Id, Id>,
     pub problems: Vec<String>,
+    /// Old notes weigh less in the search.
+    pub aging: bool,
 }
 
 /// A session that was kept for as long as the person wanted.
@@ -72,7 +74,7 @@ impl Service {
         let mut store = Store::default();
         store.load(events);
         let erase = spent || mine.iter().any(|id| store.is_forgotten(id));
-        let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems };
+        let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems, aging: false };
         s.erase_forgotten();
         Ok(s)
     }
@@ -191,6 +193,9 @@ impl Service {
         let mut note = event::note_from(&Json::Obj(fields)).map_err(|e| e.to_string())?;
         note.from = from;
         let replaces = r.get("replaces").and_then(Json::str).map(String::from);
+        if let Some(ids) = replaces.as_ref().filter(|ids| ids.contains([',', ' '])) {
+            return self.join(access, ids, note);
+        }
         let plan = self.store.plan(access, Draft { note, replaces }, self.fresh()?, now());
         match plan.map_err(|e| e.to_string())? {
             Plan::Exists(id) => Ok(format!("already saved {}", self.store.short(&id))),
@@ -200,6 +205,93 @@ impl Service {
                 Ok(format!("saved {}", self.store.short(&id)))
             }
         }
+    }
+
+    /// The first note takes the place of the others, which leave the search and
+    /// can still be read. What `new` does not say stays as it was.
+    fn join(&mut self, access: &Access, ids: &str, mut new: Note) -> Answer {
+        let now = now();
+        let mut all: Vec<(Id, Note)> = Vec::new();
+        for prefix in ids.split([',', ' ']).filter(|s| !s.is_empty()) {
+            let docs = self.store.read(access, prefix).map_err(|e| e.to_string())?;
+            let [d] = docs[..] else { return Err(format!("{prefix} is in conflict, solve it first")) };
+            if !d.note.data.is_empty() {
+                return Err(format!("{prefix} has data, and only notes without it can be joined"));
+            }
+            if !all.iter().any(|(id, _)| *id == d.id) {
+                all.push((d.id, d.note.clone()));
+            }
+        }
+        if all.len() < 2 {
+            return Err("joining takes two notes or more".into());
+        }
+        let first = &all[0].1;
+        for (mine, old) in [(&mut new.text, &first.text), (&mut new.space, &first.space)] {
+            if mine.trim().is_empty() {
+                mine.clone_from(old);
+            }
+        }
+        if new.tags.is_empty() {
+            new.tags = all.iter().flat_map(|(_, n)| n.tags.clone()).collect();
+            new.tags.sort();
+            new.tags.dedup();
+        }
+        new.private |= all.iter().any(|(_, n)| n.private);
+        // What still holds in one of them must not end with another.
+        let valid = all.iter().map(|(_, n)| n.until).filter(|u| u.is_none_or(|u| u > now));
+        new.until = new.until.or_else(|| valid.max_by_key(|u| u.unwrap_or(u64::MAX)).flatten());
+        for id in first.from.iter().copied().chain(all[1..].iter().map(|(id, _)| *id)) {
+            if !new.from.contains(&id) && id != all[0].0 {
+                new.from.push(id);
+            }
+        }
+        let notes = std::iter::once((all[0].0, new))
+            .chain(all.drain(1..).map(|(id, n)| (id, Note { until: Some(n.until.map_or(now, |u| u.min(now))), ..n })));
+        let mut events = Vec::new();
+        for (id, note) in notes {
+            let draft = Draft { note, replaces: Some(id.text()) };
+            let Plan::Write(e) = self.store.plan(access, draft, id, now).map_err(|e| e.to_string())? else {
+                unreachable!("a replacement is always written")
+            };
+            events.push(e);
+        }
+        let Body::Put { id, .. } = events[0].body else { unreachable!("a draft is always a put") };
+        // The joined one first: an interruption may only leave too much.
+        self.write(events)?;
+        Ok(format!("joined in {}", self.store.short(&id)))
+    }
+
+    /// Notes that say almost the same, a group at a time.
+    fn similar(&self, access: &Access, r: &Json) -> Answer {
+        if !list(r, "where")?.is_empty() || r.get("sum").is_some_and(|s| *s != Json::Null) {
+            return Err("by similar takes no where nor sum".into());
+        }
+        let filter = filter(r)?;
+        let groups = self.store.similar(access, &filter, now());
+        if groups.is_empty() {
+            return Ok(self.nothing(access));
+        }
+        if r.get("count").and_then(Json::bool) == Some(true) {
+            return Ok(groups.len().to_string());
+        }
+        let limit = number(r, "limit")?.unwrap_or(ROWS).clamp(1, 1000);
+        let (mut shown, mut rows) = (Vec::new(), 0);
+        for g in &groups {
+            // A group is shown whole, for nobody to join part of it unaware.
+            rows += g.len();
+            if rows > limit && !shown.is_empty() {
+                break;
+            }
+            let row = |d: &&Doc| {
+                let excerpt = text::cut(&d.note.text, EXCERPT);
+                format!("{} {}", self.store.short(&d.id), line(d.at, &d.note, excerpt, filter.space.is_none()))
+            };
+            shown.push(g.iter().map(row).collect::<Vec<_>>().join("\n"));
+        }
+        if groups.len() > shown.len() {
+            shown.push(format!("[{} more]", groups.len() - shown.len()));
+        }
+        Ok(shown.join("\n\n"))
     }
 
     pub fn save_session(&mut self, access: &Access, l: &mut Live, keep: Duration) -> Result<(), String> {
@@ -356,6 +448,7 @@ impl Service {
     pub fn answer_past(&mut self, access: &Access, r: &Json, records: Vec<Record>) -> Answer {
         let mut past = Store::default();
         past.load(decode(records, &mut Vec::new()));
+        self.aging = false;
         match r.get("op").and_then(Json::str) {
             Some("revert") => {
                 let found = past.read(access, need(r, "id")?).map_err(|e| e.to_string())?;
@@ -374,7 +467,7 @@ impl Service {
 
     fn search(&mut self, access: &Access, r: &Json) -> Answer {
         let question = need(r, "text")?;
-        let filter = filter(r)?;
+        let filter = Filter { aging: self.aging, ..filter(r)? };
         let limit = number(r, "limit")?.unwrap_or(RESULTS).clamp(1, 100);
         let excerpt = number(r, "excerpt")?.unwrap_or(EXCERPT).clamp(20, 4000);
         let (strength, found) = self.store.search(access, question, &filter, limit, excerpt, now());
@@ -447,6 +540,9 @@ impl Service {
 
     fn query(&mut self, access: &Access, r: &Json) -> Answer {
         let text = |k: &str| r.get(k).and_then(Json::str).map(String::from);
+        if text("by").as_deref() == Some("similar") {
+            return self.similar(access, r);
+        }
         let conditions = list(r, "where")?.iter().map(|c| Condition::parse(c)).collect::<Result<_, _>>();
         let q = Query {
             filter: filter(r)?,
@@ -687,6 +783,7 @@ fn filter(r: &Json) -> Result<Filter, String> {
         tags: list(r, "tags")?,
         since: day("since")?,
         before: day("before")?,
+        aging: false,
     })
 }
 

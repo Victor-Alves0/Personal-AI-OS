@@ -65,6 +65,7 @@ paios: one memory for all your AIs
   paios config versions 7/4/12           how many days, weeks and months, or off
   paios config sessions 90d              how long sessions are kept, never to erase
                                          them, or off to stop recording
+  paios config aging off                 old notes stop weighing less in the search
   paios config window 2m                 how long the window that asks for the
                                          password waits when an AI needs the
                                          memory, or off to never show it
@@ -80,6 +81,10 @@ paios: one memory for all your AIs
   paios query            [--space S] [--tag T]... [--since DATE] [--before DATE]
                          [--where K=V]... [--count] [--sum K]
                          [--by K|tag|space|month|year] [--limit 20]
+  paios similar          [--space S] [--tag T]... [--limit 20]  notes that say
+                                         almost the same, in groups
+  paios join ID ID...    [--text TEXT|-] the first one stays, the others leave the
+                                         search. read and revert still reach them
   paios forget ID        [--everywhere]  also from the earlier versions of the copies
   paios history ID       [N]             the versions of a note, or one of them
   paios revert ID        N | --at DATE   take a note back to one of them, even if
@@ -380,6 +385,26 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             a.end()?;
             Ok(ask(&place, "query", f, private)?)
         }
+        "similar" => {
+            let mut f = filters(&mut a);
+            f.extend(at(&mut a));
+            f.extend(a.numbers(&["limit"])?);
+            f.push(("by".into(), "similar".into()));
+            let private = a.flag("private");
+            a.end()?;
+            Ok(ask(&place, "query", f, private)?)
+        }
+        "join" => {
+            let (ids, private) = (std::mem::take(&mut a.rest), a.flag("private"));
+            let text = a.one("text").map(typed).transpose()?;
+            a.end()?;
+            if ids.len() < 2 {
+                return Err(Fail::Usage("join takes two notes or more".into()));
+            }
+            let mut f = vec![("replaces".into(), ids.join(",").into())];
+            f.extend(text.map(|t| ("text".into(), t.into())));
+            Ok(ask(&place, "remember", f, private)?)
+        }
         "forget" => {
             let (id, private, everywhere) = (a.text()?, a.flag("private"), a.flag("everywhere"));
             a.end()?;
@@ -443,11 +468,12 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         [] => return Ok(s.to_string()),
         [name, value] if name == "idle" => s.idle = value.clone(),
         [name, value] if name == "max" => s.max = value.clone(),
-        [name, value] if matches!(name.as_str(), "versions" | "sessions" | "profile" | "window") => {
+        [name, value] if matches!(name.as_str(), "versions" | "sessions" | "profile" | "aging" | "window") => {
             *(match name.as_str() {
                 "versions" => &mut s.versions,
                 "sessions" => &mut s.sessions,
                 "profile" => &mut s.profile,
+                "aging" => &mut s.aging,
                 _ => &mut s.window,
             }) = value.clone();
             s.save(&dir).map_err(Fail::Usage)?;
@@ -455,7 +481,7 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         }
         _ => {
             return Err(Fail::Usage(
-                "config takes idle, max, versions, sessions, profile or window, and a value".into(),
+                "config takes idle, max, versions, sessions, profile, aging or window, and a value".into(),
             ));
         }
     }
@@ -734,15 +760,18 @@ fn remember(mut a: Args, place: &Place) -> Result<String, Fail> {
     a.end()?;
     f.push(("data".into(), Json::Obj(data)));
     let mut client = place.client()?;
-    let text = if text == "-" {
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
-        s.trim_end().into()
-    } else {
-        text
-    };
-    f.push(("text".into(), text.into()));
+    f.push(("text".into(), typed(text)?.into()));
     Ok(client.ask("remember", f)?)
+}
+
+/// A dash means that the text comes through the input.
+fn typed(text: String) -> Result<String, Fail> {
+    if text != "-" {
+        return Ok(text);
+    }
+    let mut s = String::new();
+    std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
+    Ok(s.trim_end().into())
 }
 
 fn import(mut a: Args, place: &Place) -> Result<String, Fail> {

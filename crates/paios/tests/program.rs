@@ -313,7 +313,7 @@ fn private_notes_ask_for_the_password() {
 #[test]
 fn when_it_locks_is_a_choice() {
     let h = Home::new("config");
-    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\nwindow 2m");
+    assert_eq!(h.ok("config", ""), "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\naging on\nwindow 2m");
     assert!(h.run(&["config", "idle", "soon"], "").2.contains("bad time"));
     h.ok("config idle never", "");
     h.ok("config max never", "");
@@ -1046,4 +1046,60 @@ fn only_who_is_not_told_the_profile_asks_for_it() {
     assert!(said("robot").contains("At the start"));
     h.ok("config profile off", "");
     assert!(!said("robot").contains("profile/PROJECT"));
+}
+
+#[test]
+fn old_and_repeated_notes() {
+    let h = Home::new("aging");
+    h.unlock();
+    let old = r#"{"text":"Ana lives in Rome","at":1500000000}"#;
+    h.ok("import -", &format!("{old}\n"));
+    h.ok("remember Ana lives in Paris now", "");
+    let first = |q: &str| h.ok(q, "").lines().next().unwrap().to_string();
+    assert!(first("search Ana lives in").contains("Paris"));
+    assert!(h.run(&["config", "aging", "maybe"], "").2.contains("bad aging"));
+    h.ok("config aging off", "");
+    assert!(first("search Ana lives in").contains("Rome"));
+    h.ok("config aging on", "");
+
+    // Nothing is joined by itself, and what is private is not even hinted at.
+    assert_eq!(h.ok("similar", ""), "nothing found");
+    let a = id(&h.ok("remember the team meets every Monday morning --tag team --space work", ""));
+    let b = id(&h.ok("remember The team meets each Monday morning --tag agenda", ""));
+    let hidden = id(&h.ok("remember the team meets every Monday in the morning --private", ""));
+    let found = h.ok("similar", "");
+    assert!(found.contains(&a) && found.contains(&b) && !found.contains(&hidden), "{found}");
+    assert_eq!(found.lines().count(), 2, "{found}");
+    assert!(h.ok("similar --private", "correct horse\n").contains(&hidden));
+
+    // An AI that only reaches one of them learns nothing of the other.
+    h.ok("connect robot --space work", "");
+    let similar = ("query", r#"{"by":"similar"}"#);
+    let join = format!(r#"{{"replaces":"{a},{b}","text":"x"}}"#);
+    let r = h.mcp("robot", &[similar, ("remember", &join)]);
+    assert!(r[0].contains("nothing found") && r[1].contains(&format!("{b} not found")), "{r:?}");
+    h.ok("connect writer", "");
+    let join = format!(r#"{{"replaces":"{a}, {b}","text":"The team meets on Mondays, at 9"}}"#);
+    let r = h.mcp("writer", &[similar, ("remember", &join), similar]);
+    assert!(r[0].contains(&b) && !r[0].contains(&hidden), "{r:?}");
+    assert!(r[1].contains(&format!("joined in {a}")) && r[2].contains("nothing found"), "{r:?}");
+
+    // The origins and the history stay, and it can be undone.
+    let read = h.ok(&format!("read {a}"), "");
+    assert!(read.contains("space=work tags=agenda,team") && read.contains(&format!("from={b}")), "{read}");
+    assert!(h.ok(&format!("read {b}"), "").contains("each Monday"));
+    assert!(!h.ok("search team meets Monday", "").contains(&b));
+    h.ok("lock", "");
+    h.unlock();
+    assert_eq!(h.ok(&format!("history {a}"), "").lines().count(), 2);
+    h.ok(&format!("revert {b} 1"), "");
+    assert!(h.ok("search team meets Monday", "").contains(&b));
+
+    // Two equal figures may both be real.
+    let paid = id(&h.ok("remember the team meets every Monday morning --data amount=5", ""));
+    assert!(h.run(&["join", &a, &paid], "").2.contains("has data"));
+    assert_eq!(h.run(&["join", &a], "").0, 2);
+    assert!(h.run(&["join", &a, &a], "").2.contains("two notes or more"));
+    assert!(h.ok(&format!("join {b} {a}"), "").contains(&format!("joined in {b}")));
+    assert!(h.ok(&format!("read {b}"), "").contains("each Monday"));
 }

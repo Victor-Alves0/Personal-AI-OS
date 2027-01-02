@@ -499,8 +499,11 @@ impl Session {
                             if let (false, Some(day)) = (is_client, r.get("at").and_then(Json::str)) {
                                 return self.past(&access, &r, day);
                             }
+                            let aging = op == Some("search") && Settings::load(&self.dir)?.aging()?;
                             let mut service = guard(&self.service);
-                            service.as_mut().ok_or("locked")?.answer(&access, &r)
+                            let service = service.as_mut().ok_or("locked")?;
+                            service.aging = aging;
+                            service.answer(&access, &r)
                         });
                         if a.is_ok() && matches!(op, Some("remember" | "forget" | "import" | "revert" | "folder")) {
                             self.changes.fetch_add(1, Relaxed);
