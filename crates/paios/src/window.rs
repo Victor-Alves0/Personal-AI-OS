@@ -104,9 +104,12 @@ pub fn ask(place: &Place, client: &str, tired: &Cell<Option<Instant>>) -> Result
     allowed(place, &dir, client).ok_or(LOCKED)?;
     let screen = screen::screen().ok_or(LOCKED)?;
     let mut window = None;
-    if hold(&dir).is_some() {
-        if let Some(rest) = Rest::load(&dir).filter(Rest::active) {
-            return Err(Rest::message(Some(rest)));
+    if let Some(free) = hold(&dir) {
+        // Read while holding it: a window that begins writes here at once.
+        let rest = Rest::load(&dir).filter(Rest::active);
+        drop(free);
+        if rest.is_some() {
+            return Err(Rest::message(rest));
         }
         window = Some(start(place, client, screen).map_err(|_| LOCKED)?);
     }
