@@ -149,6 +149,37 @@ fn closes_by_itself() {
 }
 
 #[test]
+fn opens_while_the_last_one_still_closes() {
+    let h = Home::new("closing");
+    let mut all = vec![h.0.clone()];
+    let mut state = None;
+    h.unlock();
+    h.ok("lock", "");
+    while let Some(d) = all.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() {
+                all.push(e.path());
+            } else if e.file_name() == "lock" {
+                state = Some(e.path());
+            }
+        }
+    }
+    // Holds the vault, as the process that is closing does.
+    let held = std::fs::File::options().write(true).open(state.unwrap()).unwrap();
+    let t = Instant::now();
+    while held.try_lock().is_err() {
+        assert!(t.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        drop(held);
+    });
+    assert!(h.unlock().starts_with("open, "));
+    release.join().unwrap();
+}
+
+#[test]
 fn password_change() {
     let h = Home::new("passwd");
     assert!(h.run(&["passwd", "--memory", "19"], "correct horse\nshort\n").2.contains("at least 8"));

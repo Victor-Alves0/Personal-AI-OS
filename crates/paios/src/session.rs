@@ -82,6 +82,8 @@ const SETTLE: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_secs(600);
 /// A copy that fails for this long is worth a warning.
 const STALE: u64 = 7 * 86400;
+/// Waits this long for a vault that is closing, before opening it again.
+const CLOSING: Duration = Duration::from_secs(10);
 /// When each copy last went well.
 const GOOD: &str = "copies.json";
 
@@ -590,6 +592,16 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         let open =
             || Service::open(root, state, &folders, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
         let mut service = open();
+        let began = Instant::now();
+        // The one that is closing no longer answers, but may still be writing
+        // the last copy.
+        while matches!(service, Err(Error::InUse))
+            && began.elapsed() < CLOSING
+            && !matches!(channel::connect(&dir), Ok(Some(_)))
+        {
+            std::thread::sleep(Duration::from_millis(100));
+            service = open();
+        }
         if matches!(service, Err(Error::WrongPassword)) && copies.iter().any(Place::is_remote) {
             // It may have been changed on another computer.
             copies.iter().for_each(|c| drop(c.pull(&dir)));

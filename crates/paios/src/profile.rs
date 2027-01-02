@@ -35,8 +35,8 @@ fn only_here(space: &str, project: &str) -> Option<bool> {
     (path.ends_with(&format!("/{name}")) || name == record::name(&project)).then_some(true)
 }
 
-/// What an AI is told, from notes, their identifiers and their contents. The person's own notes come first, so that an AI cannot
-/// push them out, then those of this project, then the newest.
+/// What an AI is told, from notes, their identifiers and their contents. The
+/// person's own notes come first, so that an AI cannot push them out, then those of this project, then the newest.
 pub fn tell<'a>(all: impl Iterator<Item = (&'a Doc, String, String)>, project: &str, now: u64) -> Option<String> {
     let valid = all.filter(|(d, _, _)| d.note.until.is_none_or(|u| u > now));
     let mut rows: Vec<_> =

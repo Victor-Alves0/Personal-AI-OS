@@ -103,6 +103,17 @@ paios config sessions off            # record nothing
 
 If you connected an AI before this existed, run `paios connect` again. [How it works](docs/architecture/README.md#sessions-and-passing-them-on).
 
+### Your profile
+
+How you like to work, told to every AI at the start of a session, in any project. Say it to an AI, or write it yourself:
+
+```sh
+paios remember "Short answers, and always metric units" --space profile
+paios remember "Here we use tabs" --space profile/boat    # only in the project boat
+paios profile                      # what is told in this folder
+paios config profile off
+```
+
 ### Private notes
 
 Save with `--private` what no AI should see. From then on, reading it takes the vault password every time, even in your own terminal. An AI that can run commands does not get around this, because it does not know the password.
