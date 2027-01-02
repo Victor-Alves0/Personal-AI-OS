@@ -7,6 +7,7 @@ mod connect;
 mod hook;
 mod hooks;
 mod mcp;
+mod profile;
 mod record;
 mod remote;
 mod service;
@@ -44,6 +45,10 @@ paios: one memory for all your AIs
                 [--read-only] [--space S]...     gemini, deepseek or another.
                 [--no-sessions]                  Also records its sessions, so that
                                                  the next AI knows where you stopped
+  paios profile                          what every AI is told, in this folder, about
+                                         how you work. Add to it with --space profile,
+                                         or profile/PROJECT, and stop telling it with:
+                                         paios config profile off
   paios allow AI [--for 10m]             let it see private notes for a while
   paios clients                          who is connected
   paios disconnect AI
@@ -231,6 +236,15 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             }
         }
         "connect" => connect::connect(a, &place),
+        "profile" => {
+            a.end()?;
+            if !Settings::load(&place.private()?)?.profile()? {
+                return Ok("off, no AI is told. Turn it on with: paios config profile on".into());
+            }
+            let project = hook::project(&std::env::current_dir().map_err(io)?);
+            let told = place.client()?.ask("profile", vec![("project".into(), project.into())])?;
+            Ok(if told.is_empty() { "empty. Add with: paios remember TEXT --space profile".into() } else { told })
+        }
         "allow" => {
             let time = duration(&a.one("for").unwrap_or_else(|| "10m".into())).map_err(Fail::Usage)?;
             let name = a.text()?;
@@ -420,12 +434,16 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         [] => return Ok(s.to_string()),
         [name, value] if name == "idle" => s.idle = value.clone(),
         [name, value] if name == "max" => s.max = value.clone(),
-        [name, value] if name == "versions" || name == "sessions" => {
-            *(if name == "versions" { &mut s.versions } else { &mut s.sessions }) = value.clone();
+        [name, value] if matches!(name.as_str(), "versions" | "sessions" | "profile") => {
+            *(match name.as_str() {
+                "versions" => &mut s.versions,
+                "sessions" => &mut s.sessions,
+                _ => &mut s.profile,
+            }) = value.clone();
             s.save(&dir).map_err(Fail::Usage)?;
             return Ok(s.to_string());
         }
-        _ => return Err(Fail::Usage("config takes idle, max, versions or sessions, and a value".into())),
+        _ => return Err(Fail::Usage("config takes idle, max, versions, sessions or profile, and a value".into())),
     }
     s.save(&dir).map_err(Fail::Usage)?;
     Ok(format!("{s}\nvalid from the next unlock"))

@@ -162,6 +162,7 @@ const LANGUAGES = {
       "The passwords are different": "As senhas são diferentes",
       "The passwords are different.": "As senhas são diferentes",
       "The vault in the copy was altered": "O cofre da cópia está alterado",
+      "Tell the profile to LLMs": "Informar o perfil às LLMs",
       "This week": "Esta semana",
       Time: "Tempo",
       Timeline: "Linha do tempo",
