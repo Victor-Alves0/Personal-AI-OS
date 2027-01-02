@@ -71,8 +71,19 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 
 1. Filters by permission, space, tags and validity come **before** the search.
 2. Words are weighted by rarity (BM25). Similar spellings count less. Scripts without spaces are compared by pairs of characters.
-3. The answer has one line per result, or "nothing found". When only part of the question matched, it says "weak matches".
+3. The answer has one line per result, or "nothing found". When only part of the question matched, it says "weak matches". With fewer than 20 notes, less of it has to match.
 4. The AI chooses, and asks for the text with `read`.
+
+### Old and repeated notes
+
+**Age only decides between similar results.** In the search a note loses 5% of its score in a month and never more than 10%, so one that is 12% better always wins, however old. Correcting a note makes it recent again. The folder `profile` does not age. `paios config aging off` turns it off. What is read is not counted ([study 007](../research/007-lethe.md#3-counting-what-is-read)).
+
+**Repeated notes are joined only by request.** `paios similar` shows groups of notes that say almost the same, and `paios join ID ID...` joins them. An AI does the same with `query` and `remember`, without another tool.
+
+- The first note stays, with the tags of all and the others in `from`. `--text` gives it another text.
+- The others get `until` with the current moment: they leave the search, and `read` still opens them. `paios revert` undoes it.
+- If one of them is private, so is the result. An AI is only told about notes it may see, and cannot join the others.
+- Notes with other numbers or dates are not proposed, and those with figures in `data`, which include sessions, cannot be joined.
 
 ### Spending few tokens
 
@@ -351,7 +362,8 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D16 | Screens in the browser, from a separate small process | A window of our own; a page inside the core | No dependency, works on every system, and who does not use it pays nothing | Phones need their own app |
 | D17 | Sessions written by a program, from the events each AI offers | The AI summarises itself; reading its files of conversations | Costs no tokens, never forgets, and uses only documented formats | Summaries prove too poor to go on from |
 | D18 | Profile as ordinary notes in a reserved folder | A settings file; a new tool; marked by tags | Permissions by space, history, copies and screens already work, and it costs nothing in the tools | People need approval before an AI adds to it |
-| D19 | Skills as real files in the folder of each AI, and through the bridge for the others | Only the bridge; links to one folder; the folder that several AIs share | Works as each AI expects, with scripts and with the vault closed, and the person chooses for each | One AI stops reading its own folder |
+| D19 | Small loss by age; repeated notes only proposed | Counting readings; strong forgetting; joining by itself | Nothing is lost, and nothing is written when reading ([study 007](../research/007-lethe.md)) | Old notes still get in the way |
+| D20 | Skills as real files in the folder of each AI, and through the bridge for the others | Only the bridge; links to one folder; the folder that several AIs share | Works as each AI expects, with scripts and with the vault closed, and the person chooses for each | One AI stops reading its own folder |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.

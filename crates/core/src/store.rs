@@ -66,6 +66,8 @@ pub struct Filter {
     pub since: Option<u64>,
     /// Exclusive.
     pub before: Option<u64>,
+    /// Between similar results of a search, prefer the recent ones.
+    pub aging: bool,
 }
 
 impl Filter {
@@ -136,8 +138,26 @@ fn indexed(d: &Doc) -> Vec<&str> {
     [n.text.as_str(), n.space.as_str()].into_iter().chain(n.tags.iter().map(String::as_str)).collect()
 }
 
+/// The most that age takes from a result. One that is 12% better always wins,
+/// however old.
+const MAX_LOSS: f32 = 0.1;
+/// Days to lose half of that.
+const HALF_LOSS: f32 = 30.0;
+
+/// How the person is and works, a space whose notes do not age.
+pub const LASTING: &str = "profile";
+
+/// What is left of the score of a note written this many seconds ago.
+pub fn freshness(age: u64) -> f32 {
+    let days = age as f32 / 86400.0;
+    1.0 - MAX_LOSS * days / (days + HALF_LOSS)
+}
+
 /// Below this coverage a result is noise and is not returned.
 const NOISE: f32 = 0.2;
+/// With fewer notes than this, no word is rare enough to tell what matters in
+/// a question, so less of it has to be found.
+const FEW: f32 = 20.0;
 const WEAK: f32 = 0.5;
 
 impl Store {
@@ -366,12 +386,15 @@ impl Store {
         let docs = &self.docs;
         let hits = self.index.search(&question, limit, |d| {
             let d = &docs[d as usize];
-            d.live && access.sees(&d.note) && filter.accepts(d) && d.note.until.is_none_or(|u| u > now)
+            let found = d.live && access.sees(&d.note) && filter.accepts(d) && d.note.until.is_none_or(|u| u > now);
+            let ages = filter.aging && !inside(&d.note.space, LASTING);
+            found.then(|| if ages { freshness(now.saturating_sub(d.at)) } else { 1.0 })
         });
         let strong = hits.first().is_some_and(|h| h.coverage >= WEAK);
+        let noise = NOISE * (self.heads.len() as f32 / FEW).min(1.0).powi(2);
         let found = hits
             .iter()
-            .filter(|h| h.coverage >= NOISE)
+            .filter(|h| h.coverage >= noise)
             .map(|h| {
                 let doc = &self.docs[h.doc as usize];
                 Found { doc, excerpt: self.index.excerpt(&question, &doc.note.text, excerpt) }
@@ -383,6 +406,21 @@ impl Store {
     /// Everything the client may see, from the oldest to the newest.
     pub fn list<'a>(&'a self, access: &'a Access, filter: &'a Filter) -> impl Iterator<Item = &'a Doc> {
         self.docs.iter().filter(move |d| d.live && access.sees(&d.note) && filter.accepts(d))
+    }
+
+    /// Groups of notes that say almost the same, each from the newest to the
+    /// oldest, and only among those the client may see. Figures may repeat for
+    /// good reason, so notes with data are left out.
+    pub fn similar<'a>(&'a self, access: &'a Access, filter: &'a Filter, now: u64) -> Vec<Vec<&'a Doc>> {
+        let mut docs: Vec<&Doc> = self
+            .list(access, filter)
+            .filter(|d| d.note.data.is_empty() && d.note.until.is_none_or(|u| u > now))
+            .filter(|d| self.heads[&d.id].len() == 1)
+            .collect();
+        docs.reverse();
+        docs.sort_by_key(|d| std::cmp::Reverse(d.at));
+        let texts: Vec<&str> = docs.iter().map(|d| d.note.text.as_str()).collect();
+        crate::similar::groups(&texts).into_iter().map(|g| g.into_iter().map(|i| docs[i]).collect()).collect()
     }
 
     /// Whether this is what the memory says now, and not an earlier version.
@@ -622,5 +660,72 @@ mod tests {
         let f = Filter::default();
         assert_eq!(b.store.search(&me, "promotion", &f, 5, 80, 49).1.len(), 1);
         assert_eq!(b.store.search(&me, "promotion", &f, 5, 80, 50).1.len(), 0);
+    }
+
+    #[test]
+    fn age_decides_only_between_similar_results() {
+        let day = 86400;
+        let now = 4000 * day;
+        let mut s = Store::default();
+        let mut add = |n: u8, age: u64, space: &str, text: &str| {
+            let note = Note { space: space.into(), ..note(text) };
+            let body = Body::Put { id: Id([n; 10]), replaces: vec![], note };
+            let at = now - age * day;
+            s.apply(VersionId { device: 1, seq: n as u64 }, Event { clock: n as u64, at, by: "x".into(), body });
+        };
+        add(1, 3650, "", "Ana is allergic to peanuts");
+        // Shorter, so a little better for the words alone.
+        add(2, 700, "", "Ana lives in Rome");
+        add(3, 2, "", "Ana lives in Paris now");
+        add(4, 3650, "profile", "answers in short sentences");
+        add(5, 1, "", "answers in short sentences, please");
+        for i in 10..70 {
+            add(i, 0, "", &format!("Bruno bought {i} things in the city"));
+        }
+        let me = Access::owner();
+        let mut first = |q: &str, aging| {
+            let f = Filter { aging, ..Filter::default() };
+            s.search(&me, q, &f, 5, 80, now).1[0].doc.id.0[0]
+        };
+        assert_eq!((first("where Ana lives in", false), first("where Ana lives in", true)), (2, 3));
+        assert_eq!(first("is Ana allergic to something", true), 1);
+        assert_eq!(first("short sentences", true), 4);
+        assert!(freshness(0) == 1.0 && freshness(30 * day) == 0.95 && freshness(u64::MAX) >= 0.9);
+    }
+
+    #[test]
+    fn a_new_vault_answers_natural_questions() {
+        let (mut b, me) = (Bench::new(), Access::owner());
+        b.put(&me, note("Ana is allergic to peanuts"), None).unwrap();
+        b.put(&me, Note { private: true, ..note("Ana is allergic to cats") }, None).unwrap();
+        let ai = Access { private: false, ..me.clone() };
+        assert_eq!(b.find(&ai, "what can Ana not eat"), ["Ana is allergic to peanuts"]);
+        for (i, t) in ["Bruno plays the piano", "o carro é azul", "会議は月曜日", "the rent is due"].iter().enumerate()
+        {
+            b.put(&me, note(t), None).unwrap();
+            assert!(b.find(&ai, "what can Ana not eat").contains(&"Ana is allergic to peanuts".into()), "{i}");
+        }
+        assert!(b.find(&me, "wifi password").is_empty());
+    }
+
+    #[test]
+    fn similar_notes_within_reach() {
+        let (mut b, me) = (Bench::new(), Access::owner());
+        let mut put = |n: Note| b.put(&me, n, None).unwrap();
+        let work = |t: &str| Note { space: "work".into(), ..note(t) };
+        let old = put(work("the team meets every Monday morning"));
+        put(Note { private: true, ..work("the team meets every Monday, in the morning") });
+        put(note("the team meets each Monday morning"));
+        put(Note { until: Some(50), ..work("the team meets every Monday morning.") });
+        let figures = vec![("amount".to_string(), crate::json::Json::Num(5.0))];
+        put(Note { data: figures, ..work("the team meets every Monday morning") });
+        let new = put(work("The team meets Monday every morning"));
+        let all = Filter::default();
+        let ids = |a: &Access| -> Vec<Vec<Id>> {
+            b.store.similar(a, &all, 60).iter().map(|g| g.iter().map(|d| d.id).collect()).collect()
+        };
+        assert_eq!(ids(&me).concat().len(), 4);
+        let ai = Access { name: "ai".into(), write: true, private: false, spaces: Some(vec!["work".into()]) };
+        assert_eq!(ids(&ai), [[new, old]]);
     }
 }

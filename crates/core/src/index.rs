@@ -265,8 +265,9 @@ impl Index {
         close
     }
 
-    /// The best documents among those that `allowed` accepts.
-    pub fn search(&self, question: &Question, limit: usize, allowed: impl Fn(u32) -> bool) -> Vec<Hit> {
+    /// The best documents. `weight` multiplies the score of each one, or
+    /// leaves it out.
+    pub fn search(&self, question: &Question, limit: usize, weight: impl Fn(u32) -> Option<f32>) -> Vec<Hit> {
         let whole: f32 = question.0.iter().map(|w| w.idf).sum();
         let average = (self.total as f32 / self.live.max(1) as f32).max(1.0);
         #[derive(Clone, Copy, Default)]
@@ -312,11 +313,11 @@ impl Index {
         }
         let mut hits: Vec<Hit> = touched
             .into_iter()
-            .map(|doc| {
+            .filter_map(|doc| {
                 let s = &scores[doc as usize];
-                Hit { doc, score: s.score, coverage: if whole > 0.0 { s.cover / whole } else { 0.0 } }
+                let coverage = if whole > 0.0 { s.cover / whole } else { 0.0 };
+                weight(doc).map(|w| Hit { doc, score: s.score * w, coverage })
             })
-            .filter(|h| allowed(h.doc))
             .collect();
         // Ties go to the newest.
         let order = |a: &Hit, b: &Hit| b.score.total_cmp(&a.score).then(b.doc.cmp(&a.doc));
@@ -392,7 +393,7 @@ fn has_variants(word: &str) -> bool {
     word.chars().count() >= 4 && !word.bytes().any(|b| b.is_ascii_digit())
 }
 
-fn trigrams(word: &str) -> Vec<u32> {
+pub(crate) fn trigrams(word: &str) -> Vec<u32> {
     let mut g = Vec::with_capacity(word.len());
     let (mut a, mut b) = (' ', ' ');
     for c in word.chars().chain([' ']) {
@@ -416,7 +417,7 @@ mod tests {
     fn found(ix: &mut Index, q: &str) -> Vec<u32> {
         {
             let q = ix.question(q);
-            ix.search(&q, 10, |_| true)
+            ix.search(&q, 10, |_| Some(1.0))
         }
         .iter()
         .map(|h| h.doc)
@@ -440,9 +441,9 @@ mod tests {
         assert_eq!(found(&mut ix, "lauft"), [3]);
         assert_eq!(found(&mut ix, "8081"), [0u32; 0]);
         let q = ix.question("coffee");
-        assert!(ix.search(&q, 10, |_| false).is_empty());
+        assert!(ix.search(&q, 10, |_| None).is_empty());
         let q = ix.question("coffee zzzzqqqq wwwwkkkk");
-        let h = ix.search(&q, 1, |_| true);
+        let h = ix.search(&q, 1, |_| Some(1.0));
         assert!(h[0].coverage < 0.5);
         ix.remove(1);
         assert!(found(&mut ix, "coffee").is_empty());
@@ -462,7 +463,7 @@ mod tests {
         for q in ["common", "w3 w50", "w6", "first"] {
             let run = |ix: &mut Index| {
                 let q = ix.question(q);
-                ix.search(&q, 5000, |_| true).iter().map(|h| (h.doc, h.score.to_bits())).collect::<Vec<_>>()
+                ix.search(&q, 5000, |_| Some(1.0)).iter().map(|h| (h.doc, h.score.to_bits())).collect::<Vec<_>>()
             };
             assert_eq!(run(&mut a), run(&mut b));
         }

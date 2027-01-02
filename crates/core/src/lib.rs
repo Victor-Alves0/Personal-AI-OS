@@ -9,6 +9,7 @@ pub mod event;
 pub mod index;
 pub mod json;
 pub mod query;
+pub mod similar;
 pub mod skill;
 pub mod store;
 pub mod text;

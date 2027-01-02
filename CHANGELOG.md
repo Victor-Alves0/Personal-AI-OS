@@ -19,7 +19,8 @@ Nothing has been released yet. This is what `main` has, and will become 0.1.0.
 - `paios ui`: everything in the browser, in English and Portuguese ([#16](https://github.com/Victor-Alves0/Personal-AI-OS/pull/16)).
 - Sessions: each session of Claude Code, Codex, Gemini CLI or Antigravity is recorded by `paios` as one note, and the next one in the same project starts from it. `paios connect --no-sessions` and `paios config sessions off` turn it off ([#17](https://github.com/Victor-Alves0/Personal-AI-OS/pull/17)).
 - Profile: how the person likes to work, kept in the folder `profile` and told to every AI at the start of a session. `paios profile` shows it, and `paios config profile off` turns it off ([#19](https://github.com/Victor-Alves0/Personal-AI-OS/pull/19)).
-- Skills: kept once in the vault, with history, and given to each AI that the person chooses, in the terminal and on the screens. `paios skill bring` takes those already in the AIs, and `paios skill add` a folder or a git address.
+- Skills: kept once in the vault, with history, and given to each AI that the person chooses, in the terminal and on the screens. `paios skill bring` takes those already in the AIs, and `paios skill add` a folder or a git address ([#23](https://github.com/Victor-Alves0/Personal-AI-OS/pull/23)).
+- Old notes weigh a little less in the search, which `paios config aging off` turns off. `paios similar` finds repeated notes and `paios join` joins them, keeping the originals ([#22](https://github.com/Victor-Alves0/Personal-AI-OS/pull/22)).
 
 ### Changed
 
@@ -28,3 +29,4 @@ Nothing has been released yet. This is what `main` has, and will become 0.1.0.
 ### Fixed
 
 - Opening the vault right after it locked could say that it was already open.
+- Questions in ordinary words found nothing in a vault with few notes ([#22](https://github.com/Victor-Alves0/Personal-AI-OS/pull/22)).
