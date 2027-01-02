@@ -49,6 +49,39 @@ fn one(name: &str, out: &mut String) {
     }
 }
 
+/// The name of a sign that has a place of its own, and the same sign over a letter.
+pub fn accent(text: &str) -> Option<(&'static str, char)> {
+    Some(match text {
+        "`" => ("grave", '\u{300}'),
+        "´" => ("acute", '\u{301}'),
+        "ˆ" => ("circumflex", '\u{302}'),
+        "˜" => ("tilde", '\u{303}'),
+        "¯" => ("macron", '\u{304}'),
+        "˘" => ("breve", '\u{306}'),
+        "˙" => ("dotaccent", '\u{307}'),
+        "¨" => ("dieresis", '\u{308}'),
+        "˚" => ("ring", '\u{30a}'),
+        "˝" => ("hungarumlaut", '\u{30b}'),
+        "ˇ" => ("caron", '\u{30c}'),
+        "¸" => ("cedilla", '\u{327}'),
+        "˛" => ("ogonek", '\u{328}'),
+        _ => return None,
+    })
+}
+
+/// A letter with a sign, in one character when there is one.
+pub fn with_accent(letter: char, (name, sign): (&str, char)) -> String {
+    let letter = match letter {
+        'ı' => 'i',
+        'ȷ' => 'j',
+        c => c,
+    };
+    match names().get(format!("{letter}{name}").as_str()) {
+        Some(c) => c.to_string(),
+        None => format!("{letter}{sign}"),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Base {
     Standard,

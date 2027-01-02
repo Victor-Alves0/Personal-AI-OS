@@ -234,7 +234,15 @@ fn simple(file: &File, dict: &Dict, unicode: Cmap) -> Font {
         _ => None,
     };
     let said = base(encoding.name()).or_else(|| encoding.dict().and_then(|d| base(file.at(d, "BaseEncoding").name())));
-    let known = descriptor.dict().filter(|_| unicode.is_empty()).map(|d| font_file(file, d)).unwrap_or_default();
+    let first = file.at(dict, "FirstChar").int().unwrap_or(0);
+    let list = file.at(dict, "Widths");
+    // What ToUnicode forgets, and no encoding says, is in the font.
+    let forgets = || {
+        let used = (first..256).zip(list.list()).filter(|(_, w)| file.follow(w).number() != Some(0.0));
+        used.into_iter().any(|(code, _)| !unicode.letters(code as u32, &mut String::new()))
+    };
+    let needs = unicode.is_empty() || (matches!(encoding, Value::Null) && forgets());
+    let known = descriptor.dict().filter(|_| needs).map(|d| font_file(file, d)).unwrap_or_default();
     let usual = if name.contains("Symbol") && !name.contains("Segoe") {
         Base::Symbol
     } else if name.contains("Dingbats") {
@@ -287,8 +295,6 @@ fn simple(file: &File, dict: &Dict, unicode: Cmap) -> Font {
             s
         })
         .collect();
-    let first = file.at(dict, "FirstChar").int().unwrap_or(0);
-    let list = file.at(dict, "Widths");
     let missing = descriptor.dict().and_then(|d| file.at(d, "MissingWidth").number());
     let widths = (0..256i64)
         .map(|code| {

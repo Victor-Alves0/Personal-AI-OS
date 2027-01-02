@@ -154,13 +154,14 @@ fn ordered(s: &Stream, mut edit: u64, out: &mut Out) -> Res<bool> {
     let before = out.left();
     // The slides, and then the notes. The list of masters has only examples.
     for wanted in [0, 2] {
-        for (_, r) in slides.iter().filter(|(list, _)| *list == wanted) {
-            if r.kind != SLIDE_OF_LIST {
-                letters(s, *r, out)?;
-                continue;
-            }
+        let all: Vec<Record> = slides.iter().filter(|(list, _)| *list == wanted).map(|s| s.1).collect();
+        for slide in all.chunk_by(|_, next| next.kind != SLIDE_OF_LIST) {
             out.gap();
-            let id = s.bytes(r.from, 4).ok().and_then(|b| u32le(&b, 0)).unwrap_or(0);
+            // Titles are in the list, and what is in boxes is in the slide.
+            for r in slide.iter().filter(|r| r.kind != SLIDE_OF_LIST) {
+                letters(s, *r, out)?;
+            }
+            let id = s.bytes(slide[0].from, 4).ok().and_then(|b| u32le(&b, 0)).unwrap_or(0);
             if let Some(slide) = find(id, 0).filter(|r| matches!(r.kind, 1006 | 1008)) {
                 walk(s, slide.from, slide.to, &mut |r| {
                     if matches!(r.kind, WIDE | NARROW) {

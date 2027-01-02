@@ -320,7 +320,7 @@ fn number(tokens: &[Token], value: f64) -> String {
     };
     let exponent = tokens.iter().position(|t| matches!(t, Exponent(_))).unwrap_or(tokens.len());
     let point = tokens[..exponent].iter().position(|t| *t == Point).unwrap_or(exponent);
-    let last = tokens[..exponent].iter().rposition(is_digit).unwrap_or(first);
+    let last = tokens[..exponent].iter().rposition(is_digit).unwrap_or(first).min(exponent);
     let whole_last = tokens[..point].iter().rposition(is_digit);
     let grouped = whole_last.is_some_and(|l| tokens[first.min(l)..l].contains(&Comma));
     let thousands = tokens[last..exponent].iter().filter(|t| **t == Comma).count()

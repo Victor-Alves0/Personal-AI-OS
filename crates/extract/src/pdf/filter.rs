@@ -123,7 +123,10 @@ impl Step for RunLength<'_> {
     fn step(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
         while out.len() < PIECE {
             match self.0.next() {
-                None | Some(128) => break,
+                None | Some(128) => {
+                    self.0 = Byte(BufReader::new(Box::new(io::empty())));
+                    break;
+                }
                 Some(n @ 0..=127) => out.extend((0..=n).map_while(|_| self.0.next())),
                 Some(n) => {
                     let Some(b) = self.0.next() else { break };

@@ -80,8 +80,10 @@ pub fn zip(files: &[(&str, &[u8])], how: Zip) -> Vec<u8> {
     let w = |v: &mut Vec<u8>, n: usize| v.extend((n as u16).to_le_bytes());
     let d = |v: &mut Vec<u8>, n: usize| v.extend((n as u32).to_le_bytes());
     for (name, data) in files {
-        let packed = if how == Zip::Stored { data.to_vec() } else { deflate(data) };
-        let (method, flags) = (if how == Zip::Stored { 0 } else { 8 }, if how == Zip::Later { 8 } else { 0 });
+        // This one goes as it is, so that the type of the file is in clear.
+        let stored = how == Zip::Stored || *name == "mimetype";
+        let packed = if stored { data.to_vec() } else { deflate(data) };
+        let (method, flags) = (if stored { 0 } else { 8 }, if how == Zip::Later { 8 } else { 0 });
         let place = out.len();
         out.extend(b"PK\x03\x04");
         [45, flags, method, 0, 0].iter().for_each(|n| w(&mut out, *n));

@@ -1,6 +1,6 @@
 //! Puts letters that have only a place back into lines and words.
 
-use super::glyphs::plain_forms;
+use super::glyphs::{accent, plain_forms, with_accent};
 use crate::input::Res;
 use crate::out::Out;
 
@@ -76,6 +76,35 @@ impl Layout {
             sign: is_sign(self.text[at as usize..].trim()),
             text: (at, self.text.len() as u32),
         });
+        if self.actual.is_none() {
+            self.join_accent();
+        }
+    }
+
+    /// TeX and others draw `é` as two glyphs, one over the other.
+    fn join_accent(&mut self) {
+        let [.., a, b] = self.glyphs[..] else { return };
+        let (sign, letter) = match (accent(self.of(&a)), accent(self.of(&b))) {
+            (Some(s), None) => ((a, s), b),
+            (None, Some(s)) => ((b, s), a),
+            _ => return,
+        };
+        let middle = (sign.0.start + sign.0.end) / 2.0;
+        let edge = (letter.end - letter.start) * 0.2;
+        let over = middle > letter.start + edge && middle < letter.end - edge;
+        if a.angle != b.angle || !over || (a.across - b.across).abs() > letter.size * 0.5 {
+            return;
+        }
+        let mut chars = self.of(&letter).chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else { return };
+        if !c.is_alphabetic() {
+            return;
+        }
+        let text = with_accent(c, sign.1);
+        self.glyphs.truncate(self.glyphs.len() - 2);
+        self.text.truncate(a.text.0 as usize);
+        self.text.push_str(&text);
+        self.glyphs.push(Glyph { text: (a.text.0, self.text.len() as u32), ..letter });
     }
 
     pub fn open_actual(&mut self, text: String) {
@@ -92,12 +121,22 @@ impl Layout {
                 return;
             }
         }
+        // The widest is the letter, and the others its signs.
+        let widest = inside.iter().max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start)));
+        let across = widest.map_or(first.across, |g| g.across);
         let start = inside.iter().map(|g| g.start).fold(f32::MAX, f32::min);
         let end = inside.iter().map(|g| g.end).fold(f32::MIN, f32::max);
         self.glyphs.truncate(at);
         self.text.truncate(first.text.0 as usize);
         plain_forms(&text, &mut self.text);
-        self.glyphs.push(Glyph { start, end, text: (first.text.0, self.text.len() as u32), sign: false, ..first });
+        self.glyphs.push(Glyph {
+            start,
+            end,
+            text: (first.text.0, self.text.len() as u32),
+            sign: false,
+            across,
+            ..first
+        });
     }
 
     fn of(&self, g: &Glyph) -> &str {
@@ -237,9 +276,20 @@ impl Layout {
         let mut spans = line.spans.clone();
         let start = |s: &std::ops::Range<usize>| self.glyphs[s.start].start;
         spans.sort_by(|a, b| start(a).total_cmp(&start(b)));
+        let mut glyphs: Vec<&Glyph> = spans.iter().flat_map(|s| &self.glyphs[s.clone()]).collect();
+        // One piece inside another: the letters of one font were written, and then the ones of other.
+        let mut reach = f32::MIN;
+        let mixed = spans.iter().any(|s| {
+            let inside = start(s) < reach - line.size * 0.3;
+            reach = self.glyphs[s.clone()].iter().map(|g| g.end).fold(reach, f32::max);
+            inside
+        });
+        if mixed {
+            glyphs.sort_by(|a, b| (a.start + a.end).total_cmp(&(b.start + b.end)));
+        }
         let mut out = String::new();
         let mut last: Option<&Glyph> = None;
-        for g in spans.iter().flat_map(|s| &self.glyphs[s.clone()]) {
+        for g in glyphs {
             let text = self.of(g);
             if let Some(l) = last {
                 // Some write a letter twice, a little moved, to make it bold.
@@ -327,6 +377,15 @@ impl Layout {
             spaced.push(u);
         }
         let mut units = spaced;
+        // In a paragraph that goes to the right, the point that ends it is at the
+        // right, and the mark of a list at the left.
+        while units.last().is_some_and(|u| u.text.trim().is_empty()) {
+            units.pop();
+        }
+        let ends = |u: &Unit| [".", ",", ";", ":", "!", "?", "…", "،", "؛", "؟"].contains(&u.text.trim());
+        let point = if units.last().is_some_and(ends) { units.pop() } else { None };
+        let marks = |u: &Unit| ["•", "◦", "▪", "●", "○", "■", "–"].contains(&u.text.trim());
+        let mark = (units.len() > 1 && marks(&units[0])).then(|| units.remove(0));
         let count = |w: Way| units.iter().filter(|u| u.way == w).count();
         let right = count(Way::Right) >= count(Way::Left);
         // Runs that start and end with one way, and do not have what stops them.
@@ -369,7 +428,10 @@ impl Layout {
         }
         // The shape of `(` is the one of `)` here, and files say one or the other.
         let pairs = [('(', ')'), ('[', ']'), ('{', '}'), ('«', '»'), ('<', '>')];
-        let text: String = units.iter().map(|u| u.text.as_str()).collect();
+        let body: String = units.iter().map(|u| u.text.as_str()).collect();
+        let mark = mark.map_or(String::new(), |m| m.text.trim().to_string() + " ");
+        let point = point.map_or(String::new(), |p| p.text);
+        let text = mark + body.trim() + &point;
         let first = text.chars().find(|c| pairs.iter().any(|p| p.0 == *c || p.1 == *c));
         if !first.is_some_and(|c| pairs.iter().any(|p| p.1 == c)) {
             return text;

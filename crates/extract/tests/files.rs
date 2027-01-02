@@ -20,6 +20,7 @@ fn read(data: &[u8], name: &str, limit: usize) -> Result<String, Trouble> {
     Ok(out)
 }
 
+#[track_caller]
 fn all(data: &[u8], name: &str) -> String {
     read(data, name, usize::MAX).unwrap_or_else(|e| panic!("{name}: {e:?}"))
 }
@@ -347,7 +348,7 @@ fn marked_text() {
     let t = all(&mail(), "x.eml");
     has(
         &t,
-        &["From: João <a@b.c>", "Subject: Olá mundo\n", "Ação daqui\n\nNext", "contrato é.pdf", "inner one", "inside"],
+        &["From: João <a@b.c>", "Subject: Olá mundo\n", "Ação da qui\n\nNext", "contrato é.pdf", "inner one", "inside"],
     );
     for no in ["IGNORED", "BINARY", "html"] {
         assert!(!t.contains(no), "{no}");
@@ -386,7 +387,7 @@ fn plain_text() {
 }
 
 #[test]
-fn pdf() {
+fn pdf_files() {
     let t = all(&a_pdf(), "x.pdf");
     has(&t, &["Olá mundo\nword next example done", "Left\tRight", "12 אבג", "🙂"]);
     // Without its index, and without its end.

@@ -242,7 +242,7 @@ fn is_written(head: &[u8]) -> bool {
         return true;
     }
     let odd = |b: &u8| (*b < 0x20 && !matches!(*b, b'\t' | b'\n' | b'\r' | 0x0c | 0x1b | 0x08 | 0x1a)) || *b == 0x7f;
-    if head.contains(&0) || head.iter().filter(|b| odd(b)).count() * 200 > head.len() {
+    if head.contains(&0) || head.iter().filter(|b| odd(b)).count() > 1 + head.len() / 200 {
         return false;
     }
     // Without control characters, but is it an encoding of letters?

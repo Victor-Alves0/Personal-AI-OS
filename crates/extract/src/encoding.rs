@@ -409,20 +409,15 @@ pub fn utf16_without_mark(head: &[u8]) -> Option<Encoding> {
     if n < 2 {
         return None;
     }
-    let (mut zeros, mut breaks) = ([0, 0], [0, 0]);
+    let mut zeros = [0, 0];
     for pair in head.as_chunks::<2>().0 {
         zeros[0] += (pair[0] == 0) as usize;
         zeros[1] += (pair[1] == 0) as usize;
-        breaks[0] += matches!(pair, [0, b' ' | b'\n' | b'\r'] | [0x30, 0 | 1 | 2]) as usize;
-        breaks[1] += matches!(pair, [b' ' | b'\n' | b'\r', 0] | [0 | 1 | 2, 0x30]) as usize;
     }
-    let found = if zeros[1] * 10 > n * 4 && zeros[0] * 20 < n {
+    // Spaces and digits are there in every script.
+    let found = if zeros[1] * 50 > n && zeros[1] > zeros[0] * 8 {
         Utf16Le
-    } else if zeros[0] * 10 > n * 4 && zeros[1] * 20 < n {
-        Utf16Be
-    } else if zeros[1] * 50 > n && breaks[1] * 2 > zeros[1] && breaks[1] > 4 * breaks[0] {
-        Utf16Le
-    } else if zeros[0] * 50 > n && breaks[0] * 2 > zeros[0] && breaks[0] > 4 * breaks[1] {
+    } else if zeros[0] * 50 > n && zeros[0] > zeros[1] * 8 {
         Utf16Be
     } else {
         return None;
