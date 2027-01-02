@@ -289,13 +289,18 @@ pub struct Token {
 impl Vocabulary {
     /// Reads a `tokenizer.json`.
     pub fn read(source: &str) -> Result<Vocabulary, String> {
-        let (mut pieces, mut whole): (Vec<(u32, String)>, Vec<(u32, String)>) = Default::default();
+        let mut pieces: Vec<(u32, String)> = Vec::new();
+        let mut whole: Vec<(u32, String)> = Vec::new();
         let (mut kind, mut lowercase) = (String::new(), false);
         let number = |v: Json| v.int().filter(|n| *n < MAX_PIECES).map(|n| n as u32).ok_or("bad number of a piece");
         let mut p = Parser::new(source);
         p.fields(|p, name| match name.as_str() {
             "added_tokens" => p.items(|p| {
                 let v = p.value(0)?;
+                // Marks for the model, which mean nothing in a note.
+                if v.get("special").and_then(Json::bool) == Some(true) {
+                    return Ok(());
+                }
                 let text = v.get("content").and_then(Json::str).filter(|t| !t.is_empty()).ok_or("bad piece")?;
                 whole.push((number(v.get("id").cloned().unwrap_or(Json::Null))?, text.into()));
                 Ok(())

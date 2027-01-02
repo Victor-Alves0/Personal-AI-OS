@@ -8,9 +8,11 @@
 //! The figures here were measured in study 008 over many languages and none
 //! depends on which one it is.
 
+#[cfg(test)]
+mod tests;
 mod vocabulary;
 
-use crate::index::Hit;
+use crate::index::{Hit, Question};
 use crate::json::Json;
 pub use vocabulary::{Token, Vocabulary};
 
@@ -103,8 +105,12 @@ impl Model {
         self.rows = rows;
     }
 
-    /// The vector of these pieces. Nothing when the table cannot be read.
     fn vector(&self, tokens: &[Token]) -> Option<Vector> {
+        self.sum(tokens).map(|s| Vector::new(&s))
+    }
+
+    /// Adds the rows of these pieces. Nothing when the table cannot be read.
+    fn sum(&self, tokens: &[Token]) -> Option<[i32; DIM]> {
         let (mut sum, mut row) = ([0i32; DIM], [0; DIM]);
         for t in tokens {
             if !self.rows.read(t.piece, &mut row) {
@@ -112,12 +118,20 @@ impl Model {
             }
             sum.iter_mut().zip(&row).for_each(|(s, r)| *s += i32::from(*r));
         }
-        Some(Vector::new(&sum))
+        Some(sum)
     }
 
     /// The vector of a text taken as one. Nothing when the table cannot be read.
     pub fn embed(&self, text: &str) -> Option<Vector> {
         self.vector(&self.vocabulary.tokens(text))
+    }
+
+    /// How much a word says, in any language: little for `the` or `где`, and
+    /// more for a name or a thing. It is the length of its vector, because the
+    /// model was trained with the common pieces short.
+    fn says(&self, word: &str) -> Option<f32> {
+        let sum = self.sum(&self.vocabulary.tokens(word))?;
+        Some(sum.iter().map(|n| (*n as f32).powi(2)).sum::<f32>().sqrt())
     }
 
     /// The parts of a note, each with the place where it is.
@@ -186,14 +200,6 @@ pub struct Near {
     /// How close, in which part, and the weight of the note.
     docs: Vec<Option<(f32, u32, f32)>>,
     usual: f32,
-}
-
-/// A result of both searches.
-pub struct Both {
-    pub hit: Hit,
-    /// Whether the meaning alone makes it an answer, and a good one.
-    pub near: bool,
-    pub very_near: bool,
 }
 
 impl Meanings {
@@ -279,9 +285,18 @@ impl Meanings {
         Some(Near { question, usual: (sum + USUAL.0 * USUAL.1) / (n + USUAL.1), docs })
     }
 
+    /// Makes a search by words depend on what each one says, so that finding
+    /// only the little words of a question counts for little.
+    pub fn weigh(&self, question: &mut Question, text: &str) {
+        question.weigh(text, |word| self.model.says(word).unwrap_or(1.0).max(1.0));
+    }
+
     /// The stretch of a note, of up to `max` bytes, that is closest to the
     /// question.
     pub fn excerpt<'a>(&self, near: &Near, doc: u32, text: &'a str, max: usize) -> Option<&'a str> {
+        if text.len() <= max {
+            return Some(text);
+        }
         let (_, part, _) = (*near.docs.get(doc as usize)?)?;
         let part = self.parts.get(part as usize)?;
         let text = text.get(part.from as usize..)?;
@@ -303,10 +318,15 @@ impl Meanings {
                 to = from + 1;
                 continue;
             }
-            let whole = tokens.get(to).is_none_or(|t| t.begins);
-            let c = near.question.closeness(&Vector::new(&sum));
-            if first.begins && whole && best.as_ref().is_none_or(|(b, _)| c > *b) {
-                best = Some((c, &text[first.from as usize..tokens[to - 1].to as usize]));
+            if first.begins && tokens.get(to).is_none_or(|t| t.begins) {
+                let c = near.question.closeness(&Vector::new(&sum));
+                if best.as_ref().is_none_or(|(b, _)| c > *b) {
+                    best = Some((c, &text[first.from as usize..tokens[to - 1].to as usize]));
+                }
+                if to == tokens.len() {
+                    // From here on they only get shorter.
+                    break;
+                }
             }
             sum.iter_mut().zip(&rows[from]).for_each(|(s, r)| *s -= i32::from(*r));
         }
@@ -319,28 +339,43 @@ impl Near {
     ///
     /// The words weigh as much as the part of the question that they found, so
     /// a name or a number still decides, and a question in another language,
-    /// of which the words find almost nothing, is left to the meaning.
-    pub fn join(&self, hits: Vec<Hit>) -> Vec<Both> {
+    /// of which the words find almost nothing, is left to the meaning. Even
+    /// more so when some note is surely close: then the few words in common
+    /// are only the notes in the language of the question.
+    pub fn join(&self, hits: Vec<Hit>) -> Vec<Hit> {
         let most = hits.iter().map(|h| h.score).fold(0.0, f32::max);
         let covered = hits.iter().map(|h| h.coverage).fold(0.0, f32::max);
-        let share = if most > 0.0 { covered / most } else { 0.0 };
-        let mut words: Vec<Option<Hit>> = Vec::new();
-        words.resize_with(self.docs.len(), || None);
+        let top = self.docs.iter().flatten().map(|d| d.0).fold(0.0, f32::max);
+        let sure = ((top - self.usual - NEAR) / (VERY_NEAR - NEAR)).clamp(0.0, 1.0);
+        let share = if most > 0.0 { covered.powf(1.0 + sure) / most } else { 0.0 };
+        let mut all: Vec<Option<Hit>> = Vec::new();
+        for (d, doc) in self.docs.iter().zip(0..) {
+            all.push(d.map(|(close, _, weight)| Hit { doc, score: WEIGHT * close * weight, coverage: 0.0 }));
+        }
         for h in hits {
-            if let Some(w) = words.get_mut(h.doc as usize) {
-                *w = Some(h);
+            if let Some(place) = all.get_mut(h.doc as usize) {
+                let (close, _, weight) = self.docs[h.doc as usize].unwrap_or((0.0, 0, 1.0));
+                // One with all the words is as close as can be.
+                let close = close + (1.0 - close) * h.coverage.min(1.0).powi(2);
+                *place = Some(Hit { score: h.score * share + WEIGHT * close * weight, ..h });
             }
         }
-        let both = words.into_iter().zip(&self.docs).zip(0..).filter_map(|((hit, near), doc)| {
-            if hit.is_none() && near.is_none() {
-                return None;
-            }
-            let mut hit = hit.unwrap_or(Hit { doc, score: 0.0, coverage: 0.0 });
-            let (close, _, weight) = near.unwrap_or((0.0, 0, 1.0));
-            hit.score = hit.score * share + WEIGHT * close * weight;
-            let more = if near.is_some() { close - self.usual } else { 0.0 };
-            Some(Both { hit, near: more >= NEAR, very_near: more >= VERY_NEAR })
-        });
-        both.collect()
+        all.into_iter().flatten().collect()
+    }
+
+    /// How much closer than usual a note is.
+    fn more(&self, doc: u32) -> f32 {
+        let d = self.docs.get(doc as usize).copied().flatten();
+        d.map_or(0.0, |(close, ..)| close - self.usual)
+    }
+
+    /// Whether its meaning alone makes it an answer.
+    pub fn is_near(&self, doc: u32) -> bool {
+        self.more(doc) >= NEAR
+    }
+
+    /// Whether it makes it a good one.
+    pub fn is_very_near(&self, doc: u32) -> bool {
+        self.more(doc) >= VERY_NEAR
     }
 }

@@ -8,6 +8,7 @@ mod github;
 mod hook;
 mod hooks;
 mod mcp;
+mod model;
 mod profile;
 mod record;
 mod remote;
@@ -86,6 +87,9 @@ paios: one memory for all your AIs
   paios config window 2m                 how long the window that asks for the
                                          password waits when an AI needs the
                                          memory, or off to never show it
+  paios config meaning on|off            the search also finds by meaning, across
+                                         languages. on downloads a public model of
+                                         76 MB, and nothing of yours is sent
   paios restore PLACE    [--at DATE]     bring the vault from a copy
   paios trust                            accept the vault that is in the folder
                                          now, after the warning that it is not yours
@@ -546,6 +550,12 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
     }
     let dir = place.private()?;
     let mut s = Settings::load(&dir)?;
+    if let [name, value] = &words[..]
+        && name == "meaning"
+    {
+        s.meaning.clone_from(value);
+        return model::turn(place, s.meaning().map_err(Fail::Usage)?);
+    }
     match &words[..] {
         [] => return Ok(s.to_string()),
         [name, value] if name == "idle" => s.idle = value.clone(),
@@ -564,7 +574,7 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         }
         _ => {
             return Err(Fail::Usage(
-                "config takes idle, max, versions, sessions, profile, aging, old, erase or window, and a value".into(),
+                "config takes idle, max, versions, sessions, profile, aging, old, erase, window or meaning, and a value".into(),
             ));
         }
     }

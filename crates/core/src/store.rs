@@ -1,7 +1,8 @@
 //! The current state, rebuilt from the events, and the rules to change it.
 
 use crate::event::{Body, Event, Folder, Id, Mark, Note, Origin, VersionId};
-use crate::index::Index;
+use crate::index::{self, Index};
+use crate::meaning::{Meanings, Model, Rows};
 use crate::secret::{Past, Secrets};
 use crate::skill::Skills;
 use crate::{Error, Result, invalid};
@@ -160,6 +161,8 @@ pub struct Store {
     hasher: RandomState,
     pub(crate) clock: u64,
     index: Index,
+    /// Only when the person turned it on.
+    meaning: Option<Meanings>,
     /// Apart from the notes, and never found among them.
     pub skills: Skills,
     pub secrets: Secrets,
@@ -224,10 +227,38 @@ impl Store {
         let gone = self.place(version, event);
         if let Some(d) = self.docs.get(before) {
             self.index.add(indexed(d));
+            if self.meaning.as_mut().is_some_and(|m| d.live && !m.add(before as u32, &d.note.text)) {
+                self.meaning = None;
+            }
         }
         for d in gone {
             self.index.remove(d);
+            if let Some(m) = &mut self.meaning {
+                m.remove(d);
+            }
         }
+    }
+
+    /// From now on also finds by meaning. `rows` is where to read the table
+    /// afterwards. Says whether it could.
+    pub fn learn(&mut self, model: Model, rows: Box<dyn Rows>) -> bool {
+        let docs = self.docs.iter().zip(0..).filter(|(d, _)| d.live);
+        let docs: Vec<(u32, &str)> = docs.map(|(d, i)| (i, d.note.text.as_str())).collect();
+        self.meaning = Meanings::new(model, &docs);
+        if let Some(m) = &mut self.meaning {
+            m.read_from(rows);
+        }
+        self.finds_meaning()
+    }
+
+    /// Back to only words.
+    pub fn unlearn(&mut self) {
+        self.meaning = None;
+    }
+
+    /// No longer true if the table stops being readable.
+    pub fn finds_meaning(&self) -> bool {
+        self.meaning.is_some()
     }
 
     /// Everything but the index. Returns the versions that left.
@@ -554,9 +585,10 @@ impl Store {
         excerpt: usize,
         now: u64,
     ) -> (Strength, Vec<Found<'_>>) {
-        let question = self.index.question(question);
+        let words = question;
+        let mut question = self.index.question(words);
         let docs = &self.docs;
-        let hits = self.index.search(&question, limit, |d| {
+        let weight = |d: u32| {
             let d = &docs[d as usize];
             let found = d.live && access.sees(&d.note) && filter.accepts(d) && d.note.until.is_none_or(|u| u > now);
             let age = now.saturating_sub(d.at);
@@ -570,9 +602,31 @@ impl Store {
                 Aging::Less(time) => Some(freshness(age, time)),
                 Aging::Nothing => Some(1.0),
             }
-        });
-        let strong = hits.first().is_some_and(|h| h.coverage >= WEAK);
+        };
         let noise = NOISE * (self.heads.len() as f32 / FEW).min(1.0).powi(2);
+        if let Some(m) = &self.meaning {
+            if let Some(near) = m.near(words, docs.len(), weight) {
+                m.weigh(&mut question, words);
+                let mut hits = near.join(self.index.every(&question, weight));
+                hits.retain(|h| near.is_near(h.doc) || h.coverage >= noise);
+                let hits = index::best(hits, limit);
+                let strong = hits.iter().any(|h| near.is_very_near(h.doc) || h.coverage >= WEAK);
+                let show = |h: &index::Hit| {
+                    let doc = &docs[h.doc as usize];
+                    let text = &doc.note.text;
+                    // When the words say little, the part closest in meaning.
+                    let close = (h.coverage < WEAK && near.is_near(h.doc))
+                        .then(|| m.excerpt(&near, h.doc, text, excerpt))
+                        .flatten();
+                    Found { doc, excerpt: close.unwrap_or_else(|| self.index.excerpt(&question, text, excerpt)) }
+                };
+                let found = hits.iter().map(show).collect();
+                return (if strong { Strength::Strong } else { Strength::Weak }, found);
+            }
+            self.meaning = None;
+        }
+        let hits = self.index.search(&question, limit, weight);
+        let strong = hits.first().is_some_and(|h| h.coverage >= WEAK);
         let found = hits
             .iter()
             .filter(|h| h.coverage >= noise)

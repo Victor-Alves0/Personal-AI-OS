@@ -2,6 +2,7 @@
 //! is ending it, so no key can be left behind.
 
 use crate::clients::{Clients, OPERATIONS};
+use crate::model;
 use crate::record::{self, Live};
 use crate::remote::{Place, Trouble, hurry};
 use crate::secrets::{self, Secrets};
@@ -427,6 +428,15 @@ impl Session {
         Ok(String::new())
     }
 
+    /// Starts to search by meaning, or stops, as the person chose.
+    fn learn(&self) -> Result<String, String> {
+        let on = Settings::load(&self.dir)?.meaning()?;
+        // Read first, to hold the others for less time.
+        let model = if on { Some(model::open(&self.dir)?) } else { None };
+        guard(&self.service).as_mut().ok_or("locked")?.learn(model)?;
+        Ok(String::new())
+    }
+
     /// Lets an AI see private notes for a while.
     fn allow(&self, r: &Json) -> Result<String, String> {
         let name = r.get("name").and_then(Json::str).unwrap_or("");
@@ -516,6 +526,7 @@ impl Session {
                     }
                     Some("sync") => Ok(self.copy(Why::Asked)),
                     Some("copies") => Ok(self.copies()),
+                    Some("meaning") => self.learn(),
                     Some("lock") => self.close(Some(&mut c)),
                     Some("lend") => {
                         *guard(&self.used) = Moment::now();
@@ -545,7 +556,7 @@ impl Session {
                         if op != Some("status") {
                             *guard(&self.used) = Moment::now();
                         }
-                        let mut wrote = false;
+                        let (mut wrote, mut lost) = (false, None);
                         let a = self.access(&access, is_client, &r).and_then(|access| {
                             if let (false, Some(day)) = (is_client, r.get("at").and_then(Json::str)) {
                                 return self.past(&access, &r, day);
@@ -571,8 +582,10 @@ impl Session {
                             service.aging = aging;
                             let (answer, used) = service.answer(&access, &r);
                             wrote = used;
+                            lost = service.lost_meaning();
                             answer
                         });
+                        guard(&self.alerts).extend(lost);
                         if wrote {
                             self.saved();
                         }
@@ -667,11 +680,17 @@ pub fn span(d: Duration) -> String {
 /// that it never shows up among the arguments.
 pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
     paios_platform::harden();
-    let begin = || -> Result<(Service, Listener, PathBuf), String> {
+    let begin = || -> Result<(Service, Listener, PathBuf, Option<String>), String> {
         let mut password = String::new();
         std::io::stdin().lock().read_line(&mut password).map_err(|e| e.to_string())?;
         let dir = channel_dir(root, state)?;
-        let copies = Settings::load(&dir)?.copies;
+        let settings = Settings::load(&dir)?;
+        // Meanwhile, because the password takes about as long.
+        let model = (settings.meaning() == Ok(true)).then(|| {
+            let dir = dir.clone();
+            std::thread::spawn(move || model::open(&dir))
+        });
+        let copies = settings.copies;
         let folders: Vec<PathBuf> = copies.iter().map(|c| c.folder(&dir)).collect();
         let open =
             || Service::open(root, state, &folders, password.trim_end_matches('\n').as_bytes(), paios_platform::random);
@@ -693,15 +712,18 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         }
         let mut bytes = password.into_bytes();
         paios_crypto::wipe(&mut bytes);
-        let service = service.map_err(|e| e.to_string())?;
+        let mut service = service.map_err(|e| e.to_string())?;
+        // Without it, the search goes by words, and the person is told.
+        let model = model.map(|m| m.join().unwrap_or_else(|_| Err(model::LOST.into())));
+        let lost = model.and_then(|m| m.and_then(|m| service.learn(Some(m))).err());
         let listener = Listener::bind(&dir, paios_platform::random).map_err(|e| e.to_string())?;
-        Ok((service, listener, dir))
+        Ok((service, listener, dir, lost))
     };
     let say = |a| {
         let mut out = std::io::stdout();
         let _ = writeln!(out, "{}", envelope(a)).and_then(|()| out.flush());
     };
-    let (service, listener, dir) = match begin() {
+    let (service, listener, dir, lost) = match begin() {
         Ok(x) => x,
         Err(e) => {
             say(Err(e));
@@ -724,7 +746,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         copying: Mutex::default(),
         changed: Default::default(),
         changes: AtomicU64::new(0),
-        alerts: Mutex::default(),
+        alerts: Mutex::new(lost.into_iter().collect()),
         live: Mutex::default(),
         skills: Skills::default(),
         secrets: Secrets::default(),

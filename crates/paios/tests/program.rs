@@ -326,7 +326,7 @@ fn when_it_locks_is_a_choice() {
     let h = Home::new("config");
     assert_eq!(
         h.ok("config", ""),
-        "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\naging less\nold 30d\nwindow 2m"
+        "idle 15m\nmax 8h\nversions 7/4/12\nsessions 90d\nprofile on\naging less\nold 30d\nwindow 2m\nmeaning off"
     );
     assert!(h.run(&["config", "idle", "soon"], "").2.contains("bad time"));
     h.ok("config idle never", "");
@@ -340,6 +340,40 @@ fn when_it_locks_is_a_choice() {
     h.ok("lock", "");
     h.ok("unlock --idle 5m", "correct horse\n");
     assert!(h.ok("status", "").contains("locks after 5 min without use"));
+}
+
+#[test]
+fn search_by_meaning_without_its_model() {
+    let h = Home::new("meaning");
+    h.unlock();
+    h.ok("remember la bufera arriva domani", "");
+    // Nothing is downloaded here: the address cannot be reached.
+    let mut c = h.command(&["config", "meaning", "on"]);
+    for v in ["https_proxy", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"] {
+        c.env(v, "http://127.0.0.1:9");
+    }
+    for v in ["no_proxy", "NO_PROXY"] {
+        c.env_remove(v);
+    }
+    let (code, _, err) = finish(c, "");
+    assert!(code != 0 && (err.contains("not downloaded") || err.contains("curl is not installed")), "{err}");
+    assert!(h.ok("config", "").contains("meaning off"));
+    assert!(h.run(&["config", "meaning", "maybe"], "").2.contains("bad meaning"));
+    h.ok("lock", "");
+
+    // Chosen, and the files are gone: the search goes by words, and says so once.
+    let path = find_file(&h.0, "settings.json").unwrap_or_else(|| {
+        h.ok("config old 31d", "");
+        find_file(&h.0, "settings.json").unwrap()
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(r#""meaning":"off""#, r#""meaning":"on""#)).unwrap();
+    h.unlock();
+    let found = h.ok("search bufera", "");
+    assert!(found.contains("arriva domani") && found.contains("paios config meaning on"), "{found}");
+    assert!(!h.ok("search bufera", "").contains("warning"));
+    assert!(h.ok("config meaning off", "").contains("only by words"));
+    assert!(h.ok("search bufera", "").contains("arriva domani"));
 }
 
 #[test]
