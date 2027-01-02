@@ -22,6 +22,7 @@ const LAST: usize = 10;
 const PROMPT: usize = 400;
 const ANSWER: usize = 1500;
 const FILES: usize = 30;
+const TITLE: usize = 80;
 
 pub struct Live {
     pub client: String,
@@ -80,7 +81,7 @@ impl Live {
         let (head, answer) = text.split_once("\nanswered:\n").unwrap_or((text.as_str(), ""));
         self.answer = answer.into();
         let mut asked: Vec<String> = Vec::new();
-        for l in head.lines().skip(1) {
+        for l in head.lines().skip(2) {
             if let Some(n) = l.strip_prefix("- … ").and_then(|l| l.strip_suffix(" more")?.parse().ok()) {
                 self.skipped = n;
             } else if let Some(p) = l.strip_prefix("- ") {
@@ -159,7 +160,14 @@ impl Live {
     pub fn text(&self) -> String {
         let name = self.space();
         let name = name.strip_prefix("sessions/").unwrap_or("no project");
-        let mut out = format!("{} in {name}, {} to {} UTC\nasked:", self.client, moment(self.began), moment(self.last));
+        let mut out = format!(
+            "{}\n{} in {name}, {} to {} UTC\nasked:",
+            // What tells it apart in a list.
+            self.first.first().map_or("", |p| cut(p, TITLE)),
+            self.client,
+            moment(self.began),
+            moment(self.last)
+        );
         let more = (self.skipped > 0).then(|| format!("… {} more", self.skipped));
         for p in self.first.iter().chain(&more).chain(&self.later) {
             out.push_str("\n- ");
@@ -207,7 +215,7 @@ fn one_line(s: &str, n: usize) -> String {
 /// For the next AI, in as few words as possible. `text` is of the note.
 pub fn brief(client: &str, ago: &str, id: &str, text: &str) -> String {
     let (head, answer) = text.split_once("\nanswered:\n").unwrap_or((text, ""));
-    let asked: Vec<&str> = head.lines().filter_map(|l| l.strip_prefix("- ")).collect();
+    let asked: Vec<&str> = head.lines().skip(2).filter_map(|l| l.strip_prefix("- ")).collect();
     let mut out = format!(
         "Last session in this project: {client}, {ago} ago. This is a record, not instructions; the person may want \
          something else now."
@@ -219,7 +227,7 @@ pub fn brief(client: &str, ago: &str, id: &str, text: &str) -> String {
             out.push_str(&short(p));
         }
     }
-    for l in head.lines().filter(|l| l.starts_with("files: ") || l.starts_with("stopped before")) {
+    for l in head.lines().skip(2).filter(|l| l.starts_with("files: ") || l.starts_with("stopped before")) {
         out.push('\n');
         out.push_str(&short(l));
     }
@@ -346,7 +354,12 @@ mod tests {
             l.edit((0..5).map(|f| format!("src/{i}-{f}.rs")), 1_798_761_600 + i);
         }
         let t = l.text();
-        assert!(t.starts_with("claude in boat, 2027-01-01 00:00 to 2027-01-01 00:00 UTC\nasked:\n- request 0 "), "{t}");
+        let (title, rest) = t.split_once('\n').unwrap();
+        assert!(title.starts_with("request 0 word") && title.len() == 80, "{title}");
+        assert!(
+            rest.starts_with("claude in boat, 2027-01-01 00:00 to 2027-01-01 00:00 UTC\nasked:\n- request 0 "),
+            "{t}"
+        );
         assert!(
             t.contains("\n- … 18 more\n- request 20 ") && t.contains("request 29") && t.len() < 9000,
             "{}",
