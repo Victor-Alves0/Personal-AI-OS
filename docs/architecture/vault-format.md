@@ -124,6 +124,8 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 - `skill`: a whole skill, whose name and description are in the header of `SKILL.md`. With `waiting`, an AI proposed it and the person has not accepted it. `replaces` and `forget` work as for notes. At most 8 MB and 500 files, so that it fits in one record.
 - `use`: which AIs have the skill of this name; the last one wins. `rest` is for the AIs not listed. Without this record, none has it.
 - Dates are seconds since 1970, in UTC. Empty fields are left out.
+- `secret`: a password or key, with its `name`, `value`, `how` it goes in a request (`Authorization: Bearer {}`, `?key` or `user:NAME`), the `sites` that may receive it, the variable `env` for the terminal, what it is `about`, and the `ais` that may use it: `true` is without asking. The last one for each identifier wins. A new value or place is a new identifier, and the old one is forgotten `everywhere`.
+- `used`: what an AI did with the secret of this name, in `what` and `result`. Kept for 90 days.
 - A record with an unknown field or of an unknown kind is reported and skipped, never rewritten. A program from before the skills opens the vault and keeps them.
 
 ## Reading after an accident

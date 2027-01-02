@@ -21,6 +21,7 @@ Nothing has been released yet. This is what `main` has, and will become 0.1.0.
 - Profile: how the person likes to work, kept in the folder `profile` and told to every AI at the start of a session. `paios profile` shows it, and `paios config profile off` turns it off ([#19](https://github.com/Victor-Alves0/Personal-AI-OS/pull/19)).
 - A small window asks for the password when an AI needs the memory and the vault is locked. `paios config window off` turns it off ([#21](https://github.com/Victor-Alves0/Personal-AI-OS/pull/21)).
 - Skills: kept once in the vault, with history, and given to each AI that the person chooses, in the terminal and on the screens. `paios skill bring` takes those already in the AIs, and `paios skill add` a folder or a git address ([#23](https://github.com/Victor-Alves0/Personal-AI-OS/pull/23)).
+- Secrets: passwords and API keys that an AI uses without reading, only in the sites that the person chose, asking first. `paios run` gives them to a command in the terminal ([#24](https://github.com/Victor-Alves0/Personal-AI-OS/pull/24)).
 - Old notes weigh a little less in the search, which `paios config aging off` turns off. `paios similar` finds repeated notes and `paios join` joins them, keeping the originals ([#22](https://github.com/Victor-Alves0/Personal-AI-OS/pull/22)).
 
 ### Changed

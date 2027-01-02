@@ -8,10 +8,10 @@ const SEARCH: &str =
 const TERMINAL: &str = "Ask the person to run `paios unlock` in their own terminal";
 
 /// A computer with a screen and a browser.
-struct Desk(Home);
+pub struct Desk(pub Home);
 
 impl Desk {
-    fn new(name: &str) -> Desk {
+    pub fn new(name: &str) -> Desk {
         let h = Home::new(name);
         let (script, text) = if cfg!(windows) {
             ("browser.cmd", "@echo %~1>>\"%~dp0shown\"\r\n".to_string())
@@ -26,7 +26,7 @@ impl Desk {
         Desk(h)
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub fn command(&self, args: &[&str]) -> Command {
         let mut c = self.0.command(args);
         let browser = self.0.0.join(if cfg!(windows) { "browser.cmd" } else { "browser" });
         c.env_remove("SSH_CONNECTION").env("DISPLAY", ":none").env("BROWSER", browser);
@@ -40,13 +40,13 @@ impl Desk {
         out
     }
 
-    fn shown(&self) -> Vec<String> {
+    pub fn shown(&self) -> Vec<String> {
         let text = std::fs::read_to_string(self.0.0.join("shown")).unwrap_or_default();
         text.lines().map(|l| l.trim().to_string()).collect()
     }
 
     /// The page of the window number `n`.
-    fn page(&self, n: usize) -> Page {
+    pub fn page(&self, n: usize) -> Page {
         let began = Instant::now();
         loop {
             // The line may be half written.

@@ -2255,6 +2255,72 @@ dialog.shelf {
     padding: 0 14px;
   }
 }
+/* secrets */
+.keys .li {
+  flex-wrap: wrap;
+}
+.keys .what {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.keys .seg {
+  margin-left: auto;
+}
+.keys .seg button {
+  width: auto;
+  padding: 0 11px;
+}
+#keys .facts {
+  margin-bottom: 14px;
+}
+#kmore:empty {
+  display: none;
+}
+.uses {
+  margin: 22px 4px 10px;
+}
+.past small {
+  overflow-wrap: anywhere;
+}
+#dlg label.two {
+  display: grid;
+  gap: 6px;
+}
+#dlg select {
+  height: 48px;
+  width: 100%;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #151515;
+  color: var(--ink);
+  font: inherit;
+}
+/* The question about a secret. */
+body.question .safe {
+  width: min(560px, 100%);
+  max-height: 100%;
+  gap: 12px;
+}
+.question pre {
+  margin: 0;
+  padding: 12px;
+  max-height: 46vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #131313;
+  font:
+    13px/1.5 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.question .foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 /* The window that asks for the password. */
 .safe b {
   color: var(--ink);

@@ -19,6 +19,7 @@ pub struct Clients {
 pub fn valid_name(name: &str) -> bool {
     (1..=32).contains(&name.len())
         && name != "owner"
+        && name != paios_core::secret::TERMINAL
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 

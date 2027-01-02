@@ -26,10 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Everything the page needs. Nothing comes from the internet.
-const FILES: [(&str, &str, &[u8]); 10] = [
+const FILES: [(&str, &str, &[u8]); 11] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../ui/index.html")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../ui/app.css")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../ui/app.js")),
+    ("/secrets.js", "text/javascript; charset=utf-8", include_bytes!("../ui/secrets.js")),
     ("/skills.js", "text/javascript; charset=utf-8", include_bytes!("../ui/skills.js")),
     ("/window.html", "text/html; charset=utf-8", include_bytes!("../ui/window.html")),
     ("/window.js", "text/javascript; charset=utf-8", include_bytes!("../ui/window.js")),
@@ -48,7 +49,9 @@ Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-or
 Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n";
 
 /// What goes to the vault's process as it came.
-const PASSED: [&str; 12] = [
+const PASSED: [&str; 14] = [
+    "secrets",
+    "secret",
     "skills",
     "skill",
     "notes",

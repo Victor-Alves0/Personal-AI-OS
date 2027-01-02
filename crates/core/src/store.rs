@@ -2,6 +2,7 @@
 
 use crate::event::{Body, Event, Folder, Id, Note, VersionId};
 use crate::index::Index;
+use crate::secret::{Past, Secrets};
 use crate::skill::Skills;
 use crate::{Error, Result, invalid};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -122,6 +123,7 @@ pub struct Store {
     index: Index,
     /// Apart from the notes, and never found among them.
     pub skills: Skills,
+    pub secrets: Secrets,
 }
 
 fn is_name(s: &str) -> bool {
@@ -201,6 +203,7 @@ impl Store {
                     self.erased.insert(id);
                 }
                 self.skills.forget(&id);
+                self.secrets.forget(&id);
                 self.heads.remove(&id).unwrap_or_default()
             }
             Body::Folder(f) => {
@@ -211,6 +214,16 @@ impl Store {
                 Vec::new()
             }
             Body::Put { id, .. } | Body::Skill { id, .. } if self.forgotten.contains(&id) => Vec::new(),
+            Body::Secret(s) => {
+                if !self.forgotten.contains(&s.id) {
+                    self.secrets.place(version, event.clock, s);
+                }
+                Vec::new()
+            }
+            Body::Used(used) => {
+                self.secrets.past.push(Past { at: event.at, ai: event.by, used });
+                Vec::new()
+            }
             body @ (Body::Skill { .. } | Body::Use(_)) => {
                 self.skills.place(version, event.clock, event.at, event.by, body);
                 Vec::new()
@@ -243,6 +256,11 @@ impl Store {
             }
         }
         gone
+    }
+
+    /// One event after another, as the person or an AI decided.
+    pub fn events(&self, by: &str, now: u64, bodies: Vec<Body>) -> Vec<Event> {
+        (self.clock + 1..).zip(bodies).map(|(clock, body)| Event { clock, at: now, by: by.into(), body }).collect()
     }
 
     fn event(&self, access: &Access, now: u64, body: Body) -> Event {

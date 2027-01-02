@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.9** · January 2, 2027 · Stages 1 to 5 and 7 to 9 built
+**Version 0.10** · January 2, 2027 · Stages 1 to 5 and 7 to 10 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -162,6 +162,27 @@ It is made of **ordinary notes in the folder `profile`**. An AI saves there with
 - **Permissions hold.** An AI limited to other spaces receives nothing, unless `profile` is among them, and one that only reads cannot add to it. Private notes are never told, even while released.
 - **AIs without `paios hook`** are asked, in the instructions of the bridge, to `query` the folder once at the start.
 - It depends on the same settings as the sessions: `--no-sessions` leaves out both, while `paios config sessions off` keeps the profile. An AI connected before this existed must be connected again to receive it after the conversation is shortened.
+
+### Secrets
+
+An AI uses a password or a key without reading it. This is called credential brokering, and is what [1Password](https://1password.com/blog/where-mcp-fits-and-where-it-doesnt), [Infisical](https://infisical.com/blog/credential-brokering-for-ai-agents) and the sandbox of Claude Code do, each in its way.
+
+1. The AI calls `request` with the name of the secret, the address, the headers and the body.
+2. The vault checks that this AI may use it and that the address is in a site of that secret.
+3. If the person chose to be asked, a window shows all that will be sent: once, for an hour, or no.
+4. The vault adds the secret, sends the request with the `curl` of the system, takes the secret out of the answer, and writes down the use.
+
+- **The person says where the secret goes, and not the AI.** Most of these systems give the AI a mark that is replaced wherever it appears. An AI that was deceived could then put the mark in a public comment of an allowed site. Here it only goes in one header, one field of the address, or the user and password.
+- **Sites are exact**: the same host and port, without `*`, and the path if there is one. Only `https`, except for this computer. Redirects are told and not followed.
+- **The answer is cleaned** of the secret as it is and in the ways sites repeat it: JSON, address, HTML, hexadecimal and base64, also inside something longer.
+- **The password of the vault** is asked to add, change, show, remove, or allow more. Allowing less is free. The window of a question belongs to the process of the vault, so an AI cannot answer it through the channel.
+- **After a no**, the same secret is refused to that AI for 5 minutes, without another window.
+- **It costs nothing to who does not use it**: the tool is only offered to an AI that has a secret, and takes under 800 bytes.
+- **Apart from the notes**: no search, export or session finds them. Changing or removing one also takes it out of the earlier versions of the copies.
+
+**The terminal is different.** `paios run NAME -- COMMAND` gives the secret to a command, in a variable, and takes it out of what it writes. **The command can read it**, and so can an AI that writes a command to disguise it. No system avoids this without a closed network around the command. So it is off until the person allows it for each secret, and a question shows the whole command.
+
+A password typed in a page of the browser, and requests signed with a key, like those of AWS, are not covered. Requests do not go through a proxy.
 
 ### Skills
 
@@ -357,6 +378,12 @@ flowchart LR
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
 | Malicious skill from outside | Limited | What it contains is shown, and only the password accepts it. **Nobody checks whether it is good**: once on, the AI follows it and may run its programs |
 | AI that tries to give a skill to the others | Limited | It can only propose. **One that runs commands can write in the folders of the others by itself**, as it could without `paios`. A change in a skill that `paios` wrote is noticed |
+| AI deceived into sending a secret elsewhere | Yes, for requests | It never has it, and the vault only sends it to the sites of that secret |
+| AI deceived into misusing a secret in its own site | Limited | The question shows the whole request. With `free`, **it can do all that the key can** |
+| Secret that a site answers changed in some other way, or a new token that it gives | **No** | Only the secret itself is recognised |
+| Secret given to a command in the terminal | **No** | Off by default. The command, and who wrote it, can read it |
+| AI that runs commands and says it is another | **No** | It can use what that one may use without asking. `ask` shows it to the person |
+| AI that controls the person's browser and presses "Allow" | **No** | The window is a page. In Chromium it is out of the tabs |
 | Skill that is on, read from the disk | **No** | It is a file like any other, also with the vault closed. The folder of Linux and macOS is closed to other accounts |
 | Forgotten password | Yes, with the recovery key | Kept on paper by the person. Without it there is no back door |
 | Recovery key found by someone | **No** | With a copy of the vault, it opens everything. `paios recovery` makes another |
@@ -392,6 +419,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D19 | Small loss by age; repeated notes only proposed | Counting readings; strong forgetting; joining by itself | Nothing is lost, and nothing is written when reading ([study 007](../research/007-lethe.md)) | Old notes still get in the way |
 | D20 | Password window as a page, in the person's browser | Dialogs of each system; a window of our own | One way for the three systems, with the protections that the screens already had | The systems offer a prompt that other programs cannot imitate |
 | D21 | Skills as real files in the folder of each AI, and through the bridge for the others | Only the bridge; links to one folder; the folder that several AIs share | Works as each AI expects, with scripts and with the vault closed, and the person chooses for each | One AI stops reading its own folder |
+| D22 | Secrets added by the vault, in a place that the person chose | Giving them to the AI; a mark replaced anywhere; a proxy that opens encrypted traffic | The AI never has it, and nothing is installed between the person and the sites | The terminal needs the same guarantee |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.
@@ -423,3 +451,4 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | **7. Interface** | Everything the terminal does with notes, AIs and copies, on computers and small screens | Done; to be refined |
 | **8. Sessions** | A session in one AI goes on in another, without asking for it | Done for four programs |
 | **9. Skills** | A skill kept once is used by two different AIs | Done; seen by the real Claude Code and Codex |
+| **10. Secrets** | An AI uses a key that it cannot read | Done; tested with a site of our own |

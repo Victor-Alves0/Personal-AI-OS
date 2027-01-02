@@ -31,6 +31,41 @@ const end = (opened) => {
     opened ? 900 : 0,
   );
 };
+/* An AI wants to use a secret: everything that will be sent, and the choice. */
+function decide(ai, q) {
+  const say = (hour) => () => {
+      post({ op: "yes", hour }).catch(() => {});
+      end(true);
+    },
+    button = (text, k, f) =>
+      make("button", { type: "button", className: k, textContent: t(text), onclick: f, disabled: true }),
+    all = [
+      button("Allow", "btn main", say(false)),
+      button("Allow for 1 hour", "btn", say(true)),
+      button("No", "btn", () => {
+        post({ op: "refuse" }).catch(() => {});
+        end(false);
+      }),
+    ];
+  document.body.classList.add("question");
+  safe.append(
+    make(
+      "p",
+      {},
+      make("b", { textContent: q.terminal ? t("A command in the terminal") : NAMES[ai] || ai }),
+      " " + t("wants to use") + " ",
+      make("b", { textContent: q.name }),
+    ),
+    make("pre", { textContent: q.text, tabIndex: 0 }),
+    ...(q.terminal ? [make("p", { className: "mute", textContent: t("The command can read it") })] : []),
+    make("div", { className: "foot" }, ...all),
+  );
+  // Not for a key or a click that was meant for something else.
+  try {
+    resizeTo(580, 600);
+  } catch {}
+  setTimeout(() => all.forEach((b) => (b.disabled = false)), 800);
+}
 function show(ai) {
   const input = make("input", { type: "password", autocomplete: "off", placeholder: t("Password"), id: "pw" }),
     enter = make("button", { className: "ib on" }),
@@ -104,11 +139,11 @@ addEventListener("pagehide", () => {
     const r = await post({ op: "enter", ticket });
     if (!r.ok) return end(false);
     key = (await r.json()).ok;
-    const { ai, language } = (await (await post({ op: "asked" })).json()).ok;
+    const { ai, language, question } = (await (await post({ op: "asked" })).json()).ok;
     const lang = [language, ...navigator.languages.map((l) => l.slice(0, 2)), "en"].find((l) => LANGUAGES[l]);
     words = LANGUAGES[lang].words;
     document.documentElement.lang = lang;
-    show(ai);
+    question ? decide(ai, question) : show(ai);
     // Answered when it is over, here or elsewhere.
     end((await (await post({ op: "wait" })).json()).ok === true);
   } catch {
