@@ -102,6 +102,7 @@ const S = {
   versions: "",
   sessions: "",
   profile: "",
+  meaning: "",
   window: "",
   aging: "",
   old: "",
@@ -327,6 +328,7 @@ async function state() {
     versions: s.versions,
     sessions: s.sessions,
     profile: s.profile,
+    meaning: s.meaning,
     window: s.window,
     aging: s.aging,
     old: s.old,
@@ -2508,7 +2510,7 @@ const PAGE = {
   options() {
     const r = (a, c) => `<div class="li"><div class="what">${t(a)}</div>${c}</div>`,
       b = (a, x) => `<button class="btn" data-do="${a}">${t(x)}</button>`;
-    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Old notes in the search", sel("aging", "Old notes in the search"))}${S.aging === "off" ? "" : r("Old after", sel("old", "Old after"))}${r("Erase notes not used for", sel("erase", "Erase notes not used for"))}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
+    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Old notes in the search", sel("aging", "Old notes in the search"))}${S.aging === "off" ? "" : r("Old after", sel("old", "Old after"))}${r("Erase notes not used for", sel("erase", "Erase notes not used for"))}${r("Search by meaning, in any language", `<button class="sw" role="switch" aria-checked="${S.meaning === "on"}" data-do="meaning" aria-label="${t("Search by meaning, in any language")}"></button>`)}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
   },
 };
 function bar() {
@@ -2901,6 +2903,23 @@ const DO = {
       await state();
       draw();
     }),
+  meaning() {
+    const set = (on, x) =>
+      go(async () => {
+        say(x, 6e5);
+        await api("meaning", { on });
+        await state();
+        draw();
+        say(on ? "Search by meaning is on" : "Search by meaning is off");
+      });
+    if (S.meaning === "on") return set(false, "Checking");
+    ask(
+      "Search by meaning",
+      `<p class="mute">${t("Finds notes that say the same with other words, or in another language. It downloads a public model of 76 MB from huggingface.co and keeps it on this computer. Nothing of yours is sent.")}</p>`,
+      "Download",
+      () => set(true, "Downloading"),
+    );
+  },
   async show() {
     S.show = !S.show;
     F.acc.clear();

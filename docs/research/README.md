@@ -9,5 +9,6 @@
 | 005 | [Ariadne](005-ariadne.md) | Searching and reranking memories, recency, abstention and many languages | Portuguese | 2027-01-01 |
 | 006 | [Thesaurus](006-thesaurus.md) | Which database, and whether vectors fit | English | 2027-01-01 |
 | 007 | [Lethe](007-lethe.md) | Old and repeated memories, and a nearly empty vault | English | 2027-01-01 |
+| 008 | [Hermeneia](008-hermeneia.md) | Search by meaning in 122 languages and scripts | English | 2027-01-02 |
 
 Studies 001 to 005 are yet to be translated.

@@ -98,13 +98,41 @@ pub struct Hit {
     pub coverage: f32,
 }
 
+/// The first `limit` by score. Ties go to the newest.
+pub fn best(mut hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
+    let order = |a: &Hit, b: &Hit| b.score.total_cmp(&a.score).then(b.doc.cmp(&a.doc));
+    if hits.len() > limit && limit > 0 {
+        hits.select_nth_unstable_by(limit - 1, order);
+    }
+    hits.truncate(limit);
+    hits.sort_by(order);
+    hits
+}
+
 /// A question already compared with the vocabulary.
 pub struct Question(Vec<Wanted>);
+
+impl Question {
+    /// Multiplies what each word is worth by something else that tells it,
+    /// besides its rarity.
+    pub fn weigh(&mut self, text: &str, weight: impl Fn(&str) -> f32) {
+        for w in &mut self.0 {
+            w.gain = text.get(w.place.clone()).map_or(1.0, &weight);
+            w.share *= w.gain;
+        }
+    }
+}
 
 /// A word to look for, with the variants found in the vocabulary.
 struct Wanted {
     /// Rarity of the word. Rare words say more.
     idf: f32,
+    /// How much of the question it is, for the coverage.
+    share: f32,
+    /// What multiplies its score.
+    gain: f32,
+    /// Where it is in the question.
+    place: std::ops::Range<usize>,
     variants: Vec<(u32, f32)>,
 }
 
@@ -197,15 +225,15 @@ impl Index {
 
     /// Splits a question into words and finds their variants.
     pub fn question(&mut self, text: &str) -> Question {
-        let mut seen: Vec<String> = Vec::new();
-        terms(text, |t, _, _| {
-            if seen.len() < 64 && !seen.iter().any(|s| s == t) {
-                seen.push(t.into())
+        let mut seen: Vec<(String, std::ops::Range<usize>)> = Vec::new();
+        terms(text, |t, from, to| {
+            if seen.len() < 64 && !seen.iter().any(|(s, _)| s == t) {
+                seen.push((t.into(), from..to))
             }
         });
         self.learn_trigrams();
         let mut shared = vec![0u8; self.words.len()];
-        let wanted = seen.iter().map(|t| {
+        let wanted = seen.iter().map(|(t, place)| {
             let exact = self.ids.get(t.as_str()).copied();
             // A word never seen may be the subject or just grammar. Half the
             // weight avoids doubting a good answer because of it.
@@ -215,7 +243,7 @@ impl Index {
             };
             let mut variants: Vec<_> = exact.map(|id| (id, 1.0)).into_iter().collect();
             variants.extend(self.similar(t, exact, &mut shared));
-            Wanted { idf, variants }
+            Wanted { idf, share: idf, gain: 1.0, place: place.clone(), variants }
         });
         Question(wanted.collect())
     }
@@ -268,7 +296,12 @@ impl Index {
     /// The best documents. `weight` multiplies the score of each one, or
     /// leaves it out.
     pub fn search(&self, question: &Question, limit: usize, weight: impl Fn(u32) -> Option<f32>) -> Vec<Hit> {
-        let whole: f32 = question.0.iter().map(|w| w.idf).sum();
+        best(self.every(question, weight), limit)
+    }
+
+    /// Every document with something of the question, in no order.
+    pub fn every(&self, question: &Question, weight: impl Fn(u32) -> Option<f32>) -> Vec<Hit> {
+        let whole: f32 = question.0.iter().map(|w| w.share).sum();
         let average = (self.total as f32 / self.live.max(1) as f32).max(1.0);
         #[derive(Clone, Copy, Default)]
         struct Score {
@@ -284,7 +317,7 @@ impl Index {
         for (w, number) in question.0.iter().zip(1..) {
             for (id, closeness) in &w.variants {
                 let postings = &self.words[*id as usize].1;
-                let (idf, cover) = (self.idf(postings.count).min(w.idf) * closeness, w.idf * closeness);
+                let (idf, cover) = (self.idf(postings.count).min(w.idf) * closeness * w.gain, w.share * closeness);
                 postings.each(|doc, times| {
                     let length = self.lengths[doc as usize] as f32;
                     if length == 0.0 {
@@ -311,22 +344,14 @@ impl Index {
                 });
             }
         }
-        let mut hits: Vec<Hit> = touched
+        touched
             .into_iter()
             .filter_map(|doc| {
                 let s = &scores[doc as usize];
                 let coverage = if whole > 0.0 { s.cover / whole } else { 0.0 };
                 weight(doc).map(|w| Hit { doc, score: s.score * w, coverage })
             })
-            .collect();
-        // Ties go to the newest.
-        let order = |a: &Hit, b: &Hit| b.score.total_cmp(&a.score).then(b.doc.cmp(&a.doc));
-        if hits.len() > limit && limit > 0 {
-            hits.select_nth_unstable_by(limit - 1, order);
-        }
-        hits.truncate(limit);
-        hits.sort_by(order);
-        hits
+            .collect()
     }
 
     /// The stretch of `text` of up to `max` bytes that best answers.

@@ -202,6 +202,19 @@ paios allow claude --for 10m       # asks for the password, then Claude can see 
 - **Pin** a note, and it never gets old: `paios pin ID`.
 - **Lock** a note, and nobody edits or forgets it, not even an AI: `paios protect ID`. Unlocking asks for the password.
 
+### Search by meaning
+
+Off unless you turn it on. Then a search also finds notes that say the same in other words, or in another language: "where is my passport" finds "O passaporte está na gaveta".
+
+```sh
+paios config meaning on      # downloads a public model of 76 MB, once
+paios config meaning off     # and erases it
+```
+
+- **Everything happens on your computer.** Only the public files of the model are fetched, from Hugging Face, and they are checked before use. No note or question is sent.
+- Names, numbers and exact words still decide. The gain is larger from one language to another.
+- It knows more than 100 languages, some better than others. In languages with little text on the internet it helps little, and now and then it puts a worse note first: [measured in 122](docs/research/008-hermeneia.md).
+
 ### When it locks
 
 ```sh
@@ -264,7 +277,7 @@ A forgotten note stays in the earlier versions until they expire, up to a year. 
 - While the vault is open, a program running as you can use it, except for private notes.
 - If your password leaks, changing it does not protect copies made before. Changing the key of the vault is still to be built.
 - Chat websites and phones are not supported.
-- Search goes by words, not by meaning, so it often misses a note written in another language.
+- Search goes by words, so it often misses a note written in another language, unless you turn on the [search by meaning](#search-by-meaning). Even then it misses some, and earlier days (`--at`) are searched only by words.
 - The screens were not yet tested in Firefox or Safari, nor the copies with a real Google Drive, nor secrets and skills with every AI.
 
 ## Speed
