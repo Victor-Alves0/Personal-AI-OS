@@ -95,6 +95,7 @@ const S = {
   max: "",
   versions: "",
   sessions: "",
+  window: "",
   language: "",
   vault: true,
   ready: false,
@@ -308,6 +309,7 @@ async function state() {
     max: s.max,
     versions: s.versions,
     sessions: s.sessions,
+    window: s.window,
     language: s.language || "",
     days: (s.days || []).map((d) => Date.parse(d) / 864e5).reverse(),
   });
@@ -380,8 +382,7 @@ function redraw() {
   });
 }
 /* Who wrote it */
-const NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Gemini", deepseek: "DeepSeek" },
-  who = (b) => (b === "owner" ? t("You") : NAMES[b] || b);
+const who = (b) => (b === "owner" ? t("You") : NAMES[b] || b);
 
 const all = () => (S.show ? N.filter((n) => !n.p) : N);
 const KEY = {
@@ -2334,6 +2335,7 @@ const SETS = {
   idle: ["5m", "15m", "30m", "1h", "never"],
   max: ["1h", "8h", "1d", "never"],
   sessions: ["30d", "90d", "365d", "never", "off"],
+  window: ["1m", "2m", "5m", "off"],
   versions: ["7/4/12", "14/8/12", "30/12/24", "off"],
   language: ["", ...Object.keys(LANGUAGES)],
   sort: ["new", "old", "az", "edits"],
@@ -2347,7 +2349,7 @@ const SORT = { new: "Newest", old: "Oldest", az: "A–Z", edits: "Most edited" }
         : v === "never"
           ? t(k === "sessions" ? "Always" : "Never")
           : v === "off"
-            ? t(k === "sessions" ? "Do not record" : "None")
+            ? t({ sessions: "Do not record", window: "Never" }[k] || "None")
             : v
                 .replace(/^(\d+)m$/, "$1 min")
                 .replace(/^(\d+)h$/, "$1 h")
@@ -2423,7 +2425,7 @@ const PAGE = {
   options() {
     const r = (a, c) => `<div class="li"><div class="what">${t(a)}</div>${c}</div>`,
       b = (a, x) => `<button class="btn" data-do="${a}">${t(x)}</button>`;
-    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
+    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
   },
 };
 function bar() {

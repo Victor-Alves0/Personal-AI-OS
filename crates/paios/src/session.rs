@@ -664,14 +664,18 @@ pub fn unlock(root: &Path, state: &Path, password: &str, limits: &Limits) -> Res
         .stderr(Stdio::null());
     let mut child = paios_platform::detach(&mut command).spawn().map_err(|e| e.to_string())?;
     let mut input = child.stdin.take().expect("piped above");
-    input.write_all(format!("{password}\n").as_bytes()).map_err(|e| e.to_string())?;
+    for part in [password, "\n"] {
+        input.write_all(part.as_bytes()).map_err(|e| e.to_string())?;
+    }
     drop(input);
     let mut line = String::new();
     let output = child.stdout.take().expect("piped above");
     std::io::BufReader::new(output).read_line(&mut line).map_err(|e| e.to_string())?;
     // Whoever goes on running must not keep the remains of the one that ended.
     std::thread::spawn(move || child.wait());
-    open_envelope(&line)
+    let status = open_envelope(&line)?;
+    crate::window::forget(&channel_dir(root, state)?);
+    Ok(status)
 }
 
 fn open_envelope(line: &str) -> Result<String, String> {

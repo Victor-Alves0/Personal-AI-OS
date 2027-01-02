@@ -29,6 +29,8 @@ pub struct Settings {
     pub language: String,
     /// How long the record of a session is kept.
     pub sessions: String,
+    /// How long the window that asks for the password waits.
+    pub window: String,
 }
 
 impl Settings {
@@ -49,6 +51,7 @@ impl Settings {
             copies,
             language: get("language", ""),
             sessions: get("sessions", "90d"),
+            window: get("window", "2m"),
         })
     }
 
@@ -56,6 +59,7 @@ impl Settings {
         self.limits()?;
         self.retention()?;
         self.sessions()?;
+        self.window()?;
         let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
         let j = object([
             ("idle", self.idle.as_str().into()),
@@ -64,6 +68,7 @@ impl Settings {
             ("copies", copies),
             ("language", self.language.as_str().into()),
             ("sessions", self.sessions.as_str().into()),
+            ("window", self.window.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
     }
@@ -87,6 +92,20 @@ impl Settings {
         if self.sessions == "off" { Ok(None) } else { limit(&self.sessions).map(Some) }
     }
 
+    /// Nothing means that no window is shown.
+    pub fn window(&self) -> Result<Option<Duration>, String> {
+        if self.window == "off" {
+            return Ok(None);
+        }
+        let most = Duration::from_secs(600);
+        let time = duration(&self.window)?;
+        if (1..=most.as_secs()).contains(&time.as_secs()) {
+            Ok(Some(time))
+        } else {
+            Err("the window waits up to 10m, or off".into())
+        }
+    }
+
     pub fn limits(&self) -> Result<Limits, String> {
         Ok(Limits { idle: limit(&self.idle)?, total: limit(&self.max)? })
     }
@@ -94,6 +113,7 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "idle {}\nmax {}\nversions {}\nsessions {}", self.idle, self.max, self.versions, self.sessions)
+        write!(f, "idle {}\nmax {}\nversions {}\n", self.idle, self.max, self.versions)?;
+        write!(f, "sessions {}\nwindow {}", self.sessions, self.window)
     }
 }
