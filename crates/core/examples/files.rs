@@ -80,21 +80,23 @@ fn learn(v: &mut Vault) {
     }
 }
 
-/// Mean reciprocal rank among ten, and how many were first, in %.
-struct Score(f64, f64, usize);
+/// Mean reciprocal rank among ten, and how many were first and among the first
+/// five, in %.
+struct Score(f64, f64, f64, usize);
 
 impl Score {
     fn new() -> Score {
-        Score(0.0, 0.0, 0)
+        Score(0.0, 0.0, 0.0, 0)
     }
     fn add(&mut self, rank: Option<usize>) {
         self.0 += rank.map_or(0.0, |r| 1.0 / (r + 1) as f64);
         self.1 += f64::from(rank == Some(0));
-        self.2 += 1;
+        self.2 += f64::from(rank.is_some_and(|r| r < 5));
+        self.3 += 1;
     }
     fn show(&self) -> String {
-        let n = self.2.max(1) as f64;
-        format!("{:.3} {:>3.0}%", self.0 / n, self.1 / n * 100.0)
+        let n = self.3.max(1) as f64;
+        format!("{:.3} {:>3.0}% {:>3.0}%", self.0 / n, self.1 / n * 100.0, self.2 / n * 100.0)
     }
 }
 

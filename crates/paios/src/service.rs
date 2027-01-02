@@ -274,6 +274,7 @@ impl Service {
     }
 
     fn remember(&mut self, access: &Access, r: &Json) -> Answer {
+        no_files(r)?;
         // The beginning of each identifier is enough.
         let from = list(r, "from")?;
         let from = from.iter().map(|id| self.store.resolve(access, id).map_err(|e| e.to_string()));
@@ -501,6 +502,7 @@ impl Service {
         let end = self.store.last_use(d).saturating_add(self.erase_after()?);
         let n = &d.note;
         let stays = !n.data.is_empty()
+            || !n.files.is_empty()
             || record::is_session(n)
             || paios_core::store::inside(&n.space, paios_core::store::LASTING)
             || self.store.is_pinned(&d.id)
@@ -808,6 +810,7 @@ impl Service {
         let mut skipped = 0;
         for (i, j) in notes.iter().enumerate() {
             let fail = |e: paios_core::Error| format!("note {}: {e}", i + 1);
+            no_files(j).map_err(|e| format!("note {}: {e}", i + 1))?;
             let mut note = event::note_from(j).map_err(fail)?;
             note.from = note.from.iter().filter_map(|id| self.imported.get(id).copied()).collect();
             let by = j.get("by").and_then(Json::str).filter(|b| b.len() <= 64);
@@ -1041,6 +1044,12 @@ pub(crate) fn number(r: &Json, k: &str) -> Result<Option<usize>, String> {
         None => Ok(None),
         Some(v) => v.int().map(|n| Some(n as usize)).ok_or_else(|| format!("bad {k}")),
     }
+}
+
+/// Who asks may not say by itself which object a note has: it could be that of
+/// a note that it does not see.
+fn no_files(r: &Json) -> Result<(), String> {
+    if r.get("files").is_some() { Err("files cannot be given here yet".into()) } else { Ok(()) }
 }
 
 /// A single text counts as a list of one.

@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 /// script without spaces counts one, because words there have about two. After
 /// the first number a passage ends at the end of a line, and at the second,
 /// anywhere.
-const PAGE: u32 = 400;
-const MOST: u32 = 560;
+const PAGE: u32 = 320;
+const MOST: u32 = 440;
 /// More than this without a passage is not text.
 const MOST_BYTES: usize = 60_000;
 /// Text is read in blocks of this many bytes, and no passage is in two.
