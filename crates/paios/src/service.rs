@@ -10,7 +10,9 @@ use paios_core::event::{self, Event};
 use paios_core::json::{Json, object};
 use paios_core::query::{Condition, Query, plain};
 use paios_core::store::{Doc, Plan};
-use paios_core::{Access, Body, Draft, Filter, Folder, Id, Note, Secret, Store, Strength, VersionId, text, time};
+use paios_core::{
+    Access, Aging, Body, Draft, Filter, Folder, Id, Note, Secret, Store, Strength, VersionId, text, time,
+};
 use paios_vault::{Random, Record, Vault};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -33,8 +35,8 @@ pub struct Service {
     /// What the notes of an import are called here, for those that cite them.
     imported: HashMap<Id, Id>,
     pub problems: Vec<String>,
-    /// Old notes weigh less in the search.
-    pub aging: bool,
+    /// What the search does with old notes.
+    pub aging: Aging,
 }
 
 /// A session that was kept for as long as the person wanted.
@@ -85,7 +87,7 @@ impl Service {
         let mut store = Store::default();
         store.load(events);
         let erase = spent || mine.iter().any(|id| store.is_forgotten(id));
-        let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems, aging: false };
+        let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems, aging: Aging::Nothing };
         s.erase_forgotten();
         Ok(s)
     }
@@ -104,13 +106,15 @@ impl Service {
                 Some(Event { clock, body: Body::Secret(s), .. }) => {
                     return !store.is_forgotten(&s.id) && store.secrets.is_current(clock, &s);
                 }
+                Some(Event { clock, body: Body::Mark(m), .. }) => return store.is_current_mark(clock, &m),
                 Some(Event { at, body: Body::Used(_), .. }) => return at + KEPT > now,
                 Some(Event { clock, body: Body::Use(u), .. }) => return store.skills.is_current_use(clock, &u),
                 // What is not understood is kept.
                 _ => return true,
             };
             let earlier = record::is_session(&note) && !store.is_current(&id, at, &note);
-            !store.is_forgotten(&id) && !is_spent(&note, now) && !earlier
+            let spent = is_spent(&note, now) && !store.is_pinned(&id) && !store.is_locked(&id);
+            !store.is_forgotten(&id) && !spent && !earlier
         });
         if let Err(e) = result {
             self.erase = true;
@@ -185,6 +189,7 @@ impl Service {
             "notes" => self.notes(access, request),
             "revisions" => self.revisions(access, request),
             "folder" => self.folder(access, request),
+            "mark" => self.mark(access, request),
             "profile" => Ok(self.profile(access, need(request, "project")?).unwrap_or_default()),
             "status" => Ok(self.status()),
             other => Err(format!("unknown operation {other}")),
@@ -400,6 +405,17 @@ impl Service {
         .into())
     }
 
+    /// Pins a note, for it never to be old, or locks it against changes.
+    fn mark(&mut self, access: &Access, r: &Json) -> Answer {
+        let on = |k: &str| r.get(k).and_then(Json::bool);
+        let (pinned, locked) = (on("pinned"), on("locked"));
+        let e = self.store.plan_mark(access, need(r, "id")?, pinned, locked, now()).map_err(|e| e.to_string())?;
+        self.write(vec![e])?;
+        let said = [(pinned, "pinned", "not pinned"), (locked, "locked", "unlocked")];
+        let said: Vec<&str> = said.into_iter().filter_map(|(v, yes, no)| v.map(|v| if v { yes } else { no })).collect();
+        Ok(said.join(", "))
+    }
+
     pub fn erased(&self) -> HashSet<Id> {
         self.store.erased().clone()
     }
@@ -471,7 +487,7 @@ impl Service {
     pub fn answer_past(&mut self, access: &Access, r: &Json, records: Vec<Record>) -> Answer {
         let mut past = Store::default();
         past.load(decode(records, &mut Vec::new()));
-        self.aging = false;
+        self.aging = Aging::Nothing;
         match r.get("op").and_then(Json::str) {
             Some("revert") => {
                 let found = past.read(access, need(r, "id")?).map_err(|e| e.to_string())?;
@@ -490,12 +506,21 @@ impl Service {
 
     fn search(&mut self, access: &Access, r: &Json) -> Answer {
         let question = need(r, "text")?;
-        let filter = Filter { aging: self.aging, ..filter(r)? };
+        let mut filter = filter(r)?;
+        // Whoever gives a date wants what there was then.
+        if filter.since.is_none() && filter.before.is_none() {
+            filter.aging = self.aging;
+        }
         let limit = number(r, "limit")?.unwrap_or(RESULTS).clamp(1, 100);
         let excerpt = number(r, "excerpt")?.unwrap_or(EXCERPT).clamp(20, 4000);
         let (strength, found) = self.store.search(access, question, &filter, limit, excerpt, now());
         if found.is_empty() {
-            return Ok(self.nothing(access));
+            let old = if matches!(filter.aging, Aging::Hide(_)) {
+                ". Old notes were left out, give since to reach them"
+            } else {
+                ""
+            };
+            return Ok(self.nothing(access) + old);
         }
         let rows: Vec<(Id, String)> =
             found.iter().map(|f| (f.doc.id, line(f.doc.at, &f.doc.note, f.excerpt, filter.space.is_none()))).collect();
@@ -678,6 +703,11 @@ impl Service {
         {
             let Json::Obj(mut f) = event::export(&d.id, d.at, &d.by, &d.note) else { unreachable!() };
             f.push(("v".into(), u64::from(self.store.versions(&d.id)).into()));
+            for (k, on) in [("pinned", self.store.is_pinned(&d.id)), ("locked", self.store.is_locked(&d.id))] {
+                if on {
+                    f.push((k.into(), true.into()));
+                }
+            }
             let _ = writeln!(out, "{}", Json::Obj(f));
             n += 1;
         }
@@ -810,7 +840,7 @@ fn filter(r: &Json) -> Result<Filter, String> {
         tags: list(r, "tags")?,
         since: day("since")?,
         before: day("before")?,
-        aging: false,
+        aging: Aging::Nothing,
     })
 }
 

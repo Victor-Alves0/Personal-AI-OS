@@ -76,7 +76,9 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 
 ### Old and repeated notes
 
-**Age only decides between similar results.** In the search a note loses 5% of its score in a month and never more than 10%, so one that is 12% better always wins, however old. Correcting a note makes it recent again. The folder `profile` does not age. `paios config aging off` turns it off. What is read is not counted ([study 007](../research/007-lethe.md#3-counting-what-is-read)).
+**By default, age only decides between similar results.** In the search a note loses 5% of its score in a month and never more than 10%, so one that is 12% better always wins, however old. Correcting a note makes it recent again. The folder `profile` and pinned notes do not age. The person can change the time (`paios config old`), leave old notes out of the search (`paios config aging hide`), which then says so when it finds nothing and still reaches them by date, or turn it all off. Nothing is erased for being old. What is read is not counted ([study 007](../research/007-lethe.md#3-counting-what-is-read)).
+
+**A locked note is not edited, joined or forgotten** by an AI or by the person, until it is unlocked with the password. The lock and the pin are records apart from the note, so an edit does not lose them and no AI can set them through the bridge. Two computers that change a note before they meet can still bring a conflict.
 
 **Repeated notes are joined only by request.** `paios similar` shows groups of notes that say almost the same, and `paios join ID ID...` joins them. An AI does the same with `query` and `remember`, without another tool.
 

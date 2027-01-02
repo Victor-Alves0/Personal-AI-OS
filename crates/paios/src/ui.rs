@@ -49,7 +49,8 @@ Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-or
 Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n";
 
 /// What goes to the vault's process as it came.
-const PASSED: [&str; 14] = [
+const PASSED: [&str; 15] = [
+    "mark",
     "secrets",
     "secret",
     "skills",
@@ -428,6 +429,8 @@ impl Ui {
                     ("versions", &mut s.versions),
                     ("sessions", &mut s.sessions),
                     ("profile", &mut s.profile),
+                    ("aging", &mut s.aging),
+                    ("old", &mut s.old),
                     ("window", &mut s.window),
                     ("language", &mut s.language),
                 ] {
@@ -511,6 +514,8 @@ impl Ui {
             ("versions", s.versions.into()),
             ("sessions", s.sessions.into()),
             ("profile", s.profile.into()),
+            ("aging", s.aging.into()),
+            ("old", s.old.into()),
             ("window", s.window.into()),
             ("language", s.language.into()),
             ("ais", Json::Arr(ais.collect())),

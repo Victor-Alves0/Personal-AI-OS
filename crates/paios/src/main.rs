@@ -67,7 +67,12 @@ paios: one memory for all your AIs
   paios config versions 7/4/12           how many days, weeks and months, or off
   paios config sessions 90d              how long sessions are kept, never to erase
                                          them, or off to stop recording
-  paios config aging off                 old notes stop weighing less in the search
+  paios config aging less|hide|off       in the search, old notes weigh a little less,
+                                         are left out, or are like the others
+  paios config old 30d                   after how long a note is old
+  paios pin ID           [--off]         this note never gets old
+  paios protect ID       [--off]         nobody edits or forgets it, not even an AI.
+                                         --off asks for the password
   paios config window 2m                 how long the window that asks for the
                                          password waits when an AI needs the
                                          memory, or off to never show it
@@ -453,6 +458,13 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             let f = vec![("id".into(), id.into()), ("everywhere".into(), everywhere.into())];
             Ok(ask(&place, "forget", f, private)?)
         }
+        command @ ("pin" | "protect") => {
+            let (id, private, off) = (a.text()?, a.flag("private"), a.flag("off"));
+            a.end()?;
+            let k = if command == "pin" { "pinned" } else { "locked" };
+            let f = vec![("id".into(), id.into()), (k.into(), (!off).into())];
+            Ok(ask(&place, "mark", f, private || (off && k == "locked"))?)
+        }
         "import" => import(a, &place),
         "export" => {
             let private = a.flag("private");
@@ -510,12 +522,13 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         [] => return Ok(s.to_string()),
         [name, value] if name == "idle" => s.idle = value.clone(),
         [name, value] if name == "max" => s.max = value.clone(),
-        [name, value] if matches!(name.as_str(), "versions" | "sessions" | "profile" | "aging" | "window") => {
+        [name, value] if matches!(name.as_str(), "versions" | "sessions" | "profile" | "aging" | "old" | "window") => {
             *(match name.as_str() {
                 "versions" => &mut s.versions,
                 "sessions" => &mut s.sessions,
                 "profile" => &mut s.profile,
                 "aging" => &mut s.aging,
+                "old" => &mut s.old,
                 _ => &mut s.window,
             }) = value.clone();
             s.save(&dir).map_err(Fail::Usage)?;
@@ -523,7 +536,7 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         }
         _ => {
             return Err(Fail::Usage(
-                "config takes idle, max, versions, sessions, profile, aging or window, and a value".into(),
+                "config takes idle, max, versions, sessions, profile, aging, old or window, and a value".into(),
             ));
         }
     }

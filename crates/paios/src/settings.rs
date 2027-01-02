@@ -3,6 +3,7 @@
 use crate::args::duration;
 use crate::remote::Place;
 use crate::session::Limits;
+use paios_core::Aging;
 use paios_core::json::{Json, object};
 use paios_vault::Retention;
 use std::path::Path;
@@ -31,8 +32,10 @@ pub struct Settings {
     pub sessions: String,
     /// Whether every AI is told the profile: `on` or `off`.
     pub profile: String,
-    /// Whether old notes weigh less in the search: `on` or `off`.
+    /// What the search does with old notes: `less`, `hide` or `off`.
     pub aging: String,
+    /// After how long a note is old.
+    pub old: String,
     /// How long the window that asks for the password waits.
     pub window: String,
 }
@@ -56,7 +59,8 @@ impl Settings {
             language: get("language", ""),
             sessions: get("sessions", "90d"),
             profile: get("profile", "on"),
-            aging: get("aging", "on"),
+            aging: get("aging", "less").replace("on", "less"),
+            old: get("old", "30d"),
             window: get("window", "2m"),
         })
     }
@@ -78,6 +82,7 @@ impl Settings {
             ("sessions", self.sessions.as_str().into()),
             ("profile", self.profile.as_str().into()),
             ("aging", self.aging.as_str().into()),
+            ("old", self.old.as_str().into()),
             ("window", self.window.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
@@ -110,11 +115,16 @@ impl Settings {
         }
     }
 
-    pub fn aging(&self) -> Result<bool, String> {
+    pub fn aging(&self) -> Result<Aging, String> {
+        let time = duration(&self.old)?.as_secs();
+        if time < 86400 {
+            return Err("a note is old after 1d or more".into());
+        }
         match self.aging.as_str() {
-            "on" => Ok(true),
-            "off" => Ok(false),
-            other => Err(format!("bad aging {other}, use on or off")),
+            "less" | "on" => Ok(Aging::Less(time)),
+            "hide" => Ok(Aging::Hide(time)),
+            "off" => Ok(Aging::Nothing),
+            other => Err(format!("bad aging {other}, use less, hide or off")),
         }
     }
 
@@ -139,8 +149,8 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Settings { idle, max, versions, sessions, profile, aging, window, .. } = self;
+        let Settings { idle, max, versions, sessions, profile, aging, old, window, .. } = self;
         write!(f, "idle {idle}\nmax {max}\nversions {versions}\nsessions {sessions}\n")?;
-        write!(f, "profile {profile}\naging {aging}\nwindow {window}")
+        write!(f, "profile {profile}\naging {aging}\nold {old}\nwindow {window}")
     }
 }

@@ -49,6 +49,7 @@ const P = {
   book: "M12 7c-2-2-5-2-8-2v13c3 0 6 0 8 2 2-2 5-2 8-2V5c-3 0-6 0-8 2zM12 7v13",
   pot: "M5 10h14v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3zM3 10h18M9 7V4M12 7V3M15 7V4",
   bulb: "M9 17h6M10 20h4M8 13a5.500 5.500 0 1 1 8 0c-.8.9-1 2-1 4H9c0-2-.2-3.100-1-4z",
+  pin: "M9 4h6l-1 6 3 4H7l3-4zM12 14v6",
   key: "M8 15a4 4 0 1 0 0-8 4 4 0 0 0 0 8M12 11h9v4M17 11v3",
   star: "M12 4l2.400 5.200 5.600.6-4.200 3.800 1.200 5.600L12 16.300 7 19.200l1.200-5.600L4 9.800l5.600-.6z",
   music:
@@ -100,6 +101,8 @@ const S = {
   sessions: "",
   profile: "",
   window: "",
+  aging: "",
+  old: "",
   language: "",
   vault: true,
   ready: false,
@@ -260,6 +263,8 @@ async function load() {
           from: j.from,
           data,
           until: j.until,
+          pin: !!j.pinned,
+          fix: !!j.locked,
           c: 0,
         },
         old = byId.get(n.id);
@@ -317,6 +322,8 @@ async function state() {
     sessions: s.sessions,
     profile: s.profile,
     window: s.window,
+    aging: s.aging,
+    old: s.old,
     language: s.language || "",
     days: (s.days || []).map((d) => Date.parse(d) / 864e5).reverse(),
   });
@@ -971,8 +978,9 @@ function side() {
       .slice(0, 5)
       .map((m) => m[0]);
   const r = (i, a, b) => `<dt>${ic(i)}${t(a)}</dt><dd>${b}</dd>`,
-    ib = (a, i, l) => `<button class="ib" data-do="${a}" title="${t(l)}" aria-label="${t(l)}">${ic(i)}</button>`;
-  el.innerHTML = `<div class="top">${ib("close", "x", "Close")}<span class="grow"></span>${n.h.length && !S.day ? ib("versions", "hist", "History") : ""}${S.day ? `<button class="btn" data-do="bring">${ic("hist")}${t("Restore")}</button>` : ib("edit", "pen", "Edit") + ib("forget", "bin", "Forget")}</div><div class="body"><div class="text ${x.length > 160 ? "long" : ""}">${esc(x)}</div>
+    ib = (a, i, l, k = "ib") =>
+      `<button class="${k}" data-do="${a}" title="${t(l)}" aria-label="${t(l)}">${ic(i)}</button>`;
+  el.innerHTML = `<div class="top">${ib("close", "x", "Close")}<span class="grow"></span>${n.h.length && !S.day ? ib("versions", "hist", "History") : ""}${S.day ? `<button class="btn" data-do="bring">${ic("hist")}${t("Restore")}</button>` : ib("pin", "pin", n.pin ? "Unpin" : "Never gets old", n.pin ? "ib on" : "ib") + ib("fix", "vault", n.fix ? "Unlock note" : "Lock against changes", n.fix ? "ib on" : "ib") + (n.fix ? "" : ib("edit", "pen", "Edit") + ib("forget", "bin", "Forget"))}</div><div class="body"><div class="text ${x.length > 160 ? "long" : ""}">${esc(x)}</div>
  <dl>${r("space", "Folder", `<button class="pill" data-folder="${esc(full(n) || GENERAL)}"><i class="dot" style="--c:${SP[n.s][2]}"></i>${esc(SP[n.s][0])}${n.sub ? " / " + esc(n.sub) : ""}</button>`)}${n.g.length ? r("tag", "Tags", n.g.map((g) => `<button class="pill" data-tag="${esc(g)}">${esc(g)}</button>`).join("")) : ""}${r("by", "Author", `<span class="pill">${esc(who(n.by))}</span>`)}${r("cal", "Date", dd(n.d))}${n.until ? r("time", "Until", dd(dayOf(n.until))) : ""}${n.data.length && !n.data.some(([k]) => k === "session") ? r("sum", "Data", n.data.map(([k, v]) => `<span class="pill">${esc(k)}: ${esc(v)}</span>`).join("")) : ""}${n.c ? r("copy", "Conflict", `<button class="pill hot" data-do="versions">${n.c + 1} ${t("versions")}</button>`) : ""}${n.p ? r("vault", "Access", `<span class="pill hot">${ic("vault")}${t("Private")}</span>`) : ""}</dl>
  ${[
    ["Came from", from],
@@ -2343,6 +2351,8 @@ const SETS = {
   max: ["1h", "8h", "1d", "never"],
   sessions: ["30d", "90d", "365d", "never", "off"],
   window: ["1m", "2m", "5m", "off"],
+  aging: ["less", "hide", "off"],
+  old: ["30d", "90d", "180d", "365d"],
   versions: ["7/4/12", "14/8/12", "30/12/24", "off"],
   language: ["", ...Object.keys(LANGUAGES)],
   sort: ["new", "old", "az", "edits"],
@@ -2355,14 +2365,16 @@ const SORT = { new: "Newest", old: "Oldest", az: "A–Z", edits: "Most edited" }
         ? LANGUAGES[v]?.name || t("From the browser")
         : v === "never"
           ? t(k === "sessions" ? "Always" : "Never")
-          : v === "off"
-            ? t({ sessions: "Do not record", window: "Never" }[k] || "None")
-            : v
-                .replace(/^(\d+)m$/, "$1 min")
-                .replace(/^(\d+)h$/, "$1 h")
-                .replace(/^1d$/, "24 h")
-                .replace(/^(\d+)d$/, `$1 ${t("days")}`)
-                .replaceAll("/", " / ");
+          : k === "aging" && v !== "off"
+            ? t(v === "hide" ? "Left out" : "Weigh less")
+            : v === "off"
+              ? t({ sessions: "Do not record", window: "Never", aging: "Same as the others" }[k] || "None")
+              : v
+                  .replace(/^(\d+)m$/, "$1 min")
+                  .replace(/^(\d+)h$/, "$1 h")
+                  .replace(/^1d$/, "24 h")
+                  .replace(/^(\d+)d$/, `$1 ${t("days")}`)
+                  .replaceAll("/", " / ");
 const SKILLS = skills({
   ...{ $, $$, esc, t, ic, tint, who, api, go, say, dlg, ask, secret, inp, history, ago, dayOf },
   here: () => S.open && S.at === "skills",
@@ -2443,7 +2455,7 @@ const PAGE = {
   options() {
     const r = (a, c) => `<div class="li"><div class="what">${t(a)}</div>${c}</div>`,
       b = (a, x) => `<button class="btn" data-do="${a}">${t(x)}</button>`;
-    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
+    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Old notes in the search", sel("aging", "Old notes in the search"))}${S.aging === "off" ? "" : r("Old after", sel("old", "Old after"))}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
   },
 };
 function bar() {
@@ -2875,6 +2887,18 @@ const DO = {
     } else editor();
   },
   edit: () => editor(cur()),
+  pin: () =>
+    go(async () => {
+      await api("mark", { id: S.sel, pinned: !cur().pin });
+      await reload();
+    }),
+  fix() {
+    const save = async (password) => {
+      await api("mark", { id: S.sel, locked: !cur().fix, password });
+      await reload();
+    };
+    cur().fix ? secret("Unlock note", "Open", save) : go(() => save());
+  },
   again: () => clip("paios ui"),
   date(b) {
     dates(b, F, refresh);

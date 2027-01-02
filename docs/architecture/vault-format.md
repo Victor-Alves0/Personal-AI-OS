@@ -125,6 +125,7 @@ Each item of `files` has device, file number, `rev` and last record. The purpose
 - `use`: which AIs have the skill of this name; the last one wins. `rest` is for the AIs not listed. Without this record, none has it.
 - Dates are seconds since 1970, in UTC. Empty fields are left out.
 - `secret`: a password or key, with its `name`, `value`, `how` it goes in a request (`Authorization: Bearer {}`, `?key` or `user:NAME`), the `sites` that may receive it, the variable `env` for the terminal, what it is `about`, and the `ais` that may use it: `true` is without asking. The last one for each identifier wins. A new value or place is a new identifier, and the old one is forgotten `everywhere`.
+- `mark`: how the person wants the note with this identifier to be treated: `pinned` never counts as old, and `locked` takes no change. The last one wins.
 - `used`: what an AI did with the secret of this name, in `what` and `result`. Kept for 90 days.
 - A record with an unknown field or of an unknown kind is reported and skipped, never rewritten. A program from before the skills opens the vault and keeps them.
 

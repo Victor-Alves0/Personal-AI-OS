@@ -92,6 +92,17 @@ pub struct Folder {
     pub gone: bool,
 }
 
+/// How the person wants a note to be treated. Apart from the note, so that an
+/// edit does not lose it and an AI cannot change it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub id: Id,
+    /// Never counts as old.
+    pub pinned: bool,
+    /// Nobody edits or forgets it.
+    pub locked: bool,
+}
+
 /// A request that an AI made with a secret, for the person to see later.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Used {
@@ -130,6 +141,8 @@ pub enum Body {
     /// The most recent one for each identifier wins.
     Secret(Secret),
     Used(Used),
+    /// The most recent one for each note wins.
+    Mark(Mark),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +200,11 @@ impl Event {
                 put("files", skill::files_json(skill.files()));
             }
             Body::Secret(s) => f.append(&mut s.fields()),
+            Body::Mark(m) => {
+                put("mark", m.id.text().into());
+                put("pinned", m.pinned.into());
+                put("locked", m.locked.into());
+            }
             Body::Used(u) => {
                 put("used", u.name.as_str().into());
                 put("what", u.what.as_str().into());
@@ -224,6 +242,10 @@ impl Event {
         } else if let Some(id) = id("secret") {
             known.extend(Secret::FIELDS);
             Body::Secret(Secret::from(id, &j)?)
+        } else if let Some(id) = id("mark") {
+            known.extend(["mark", "pinned", "locked"]);
+            let on = |k| j.get(k).and_then(Json::bool).unwrap_or(false);
+            Body::Mark(Mark { id, pinned: on("pinned"), locked: on("locked") })
         } else if let Some(name) = j.get("used").and_then(Json::str) {
             known.extend(["used", "what", "result"]);
             let text = |k| j.get(k).and_then(Json::str).unwrap_or("").to_string();
@@ -359,6 +381,7 @@ mod tests {
             Body::Skill { id, replaces: replaces.clone(), waiting: false, skill: skill.clone() },
             Body::Skill { id, replaces: vec![], waiting: true, skill },
             Body::Use(Use { name: "a".into(), ais: [("x".into(), true), ("y".into(), false)].into(), rest: true }),
+            Body::Mark(Mark { id, pinned: true, locked: false }),
             Body::Used(Used { name: "a".into(), what: "GET https://a.b".into(), result: "200".into() }),
             Body::Secret(Secret {
                 id,
