@@ -347,22 +347,30 @@ impl Session {
         }
     }
 
-    /// Something happened in an AI program. At the start, says where the last
-    /// session of the same project stopped.
+    /// Something happened in an AI program. At the start, tells the
+    /// profile and where the last session of the same project stopped.
     fn session(&self, access: &Access, r: &Json) -> Result<String, String> {
         *guard(&self.used) = Moment::now();
-        if Settings::load(&self.dir)?.sessions()?.is_none() {
-            return Ok(String::new());
-        }
+        let settings = Settings::load(&self.dir)?;
+        let recording = settings.sessions()?.is_some();
         let text = |k: &str| r.get(k).and_then(Json::str).unwrap_or("");
         let (session, project) = (text("session"), text("project"));
         if session.is_empty() || project.is_empty() {
             return Err("missing session or project".into());
         }
-        if text("kind") == "start" {
-            self.save_sessions(|l| l.project == project);
+        if matches!(text("kind"), "start" | "again") {
+            let recording = recording && text("kind") == "start";
+            if recording {
+                self.save_sessions(|l| l.project == project);
+            }
             let service = guard(&self.service);
-            return Ok(service.as_ref().ok_or("locked")?.last_session(access, project, session).unwrap_or_default());
+            let service = service.as_ref().ok_or("locked")?;
+            let profile = settings.profile()?.then(|| service.profile(access, project)).flatten();
+            let last = recording.then(|| service.last_session(access, project, session)).flatten();
+            return Ok(profile.into_iter().chain(last).collect::<Vec<_>>().join("\n\n"));
+        }
+        if !recording {
+            return Ok(String::new());
         }
         {
             let mut live = guard(&self.live);

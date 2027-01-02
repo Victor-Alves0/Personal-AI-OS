@@ -134,6 +134,24 @@ Each session of an AI becomes **one note, written without asking any AI**. The n
 
 Others, such as DeepSeek, have only the tools for now.
 
+### The profile
+
+How the person usually works and what they prefer reaches every AI at the start of a session, in every project.
+
+It is made of **ordinary notes in the folder `profile`**. An AI saves there with `remember`, and the person sees, changes and erases them like any other note, in the screens or in the terminal. What is different in one project goes in `profile/NAME`, with the name of its repository or folder; `profile/OWNER/NAME` tells two with the same name apart. `paios profile` shows what is told in the current folder, and `paios config profile off` stops telling it.
+
+| Moment | Profile | Last session |
+|---|:-:|:-:|
+| A new session, or a cleared one | Yes | Yes |
+| After the program shortens the conversation | Yes, it may have been lost | No |
+| A session that is resumed | No, it is still there | No |
+
+- **At most 1,024 bytes**, and 200 of each note, which is cut with its size shown. First what the person wrote, then this project's, then the newest. What does not fit is counted, and one `query` lists it. An empty profile costs nothing.
+- **An AI cannot pass for the person.** What it saved carries its name, always in one line, and comes after everything the person wrote, so it cannot push that out. If an AI changes a note of the person, the note carries the name of the AI, and `paios revert` undoes it. If the person changes one of an AI, it becomes theirs.
+- **Permissions hold.** An AI limited to other spaces receives nothing, unless `profile` is among them, and one that only reads cannot add to it. Private notes are never told, even while released.
+- **AIs without `paios hook`** are asked, in the instructions of the bridge, to `query` the folder once at the start.
+- It depends on the same settings as the sessions: `--no-sessions` leaves out both, while `paios config sessions off` keeps the profile. An AI connected before this existed must be connected again to receive it after the conversation is shortened.
+
 ### The screens
 
 `paios ui` starts a small process that hands out the page and passes its requests to the core. It keeps no notes and no keys, and ends 5 minutes after the page is closed.
@@ -271,6 +289,7 @@ flowchart LR
 | Note with hostile code, on the screen | Yes | Shown as text, and the browser may not run code from a note |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read`. The summary of a session says that it is a record, not instructions |
+| Malicious text that leads an AI to write in the profile, which every AI reads | Limited | The name of the AI is shown, the person's come first, and it is told as preferences that allow nothing. **An AI may still believe it**: look now and then with `paios profile`, and `paios forget` removes one |
 | Password typed to an AI, in the record of the session | Limited | Hidden if it looks like one. `paios config sessions off` records nothing |
 | AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
@@ -304,6 +323,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D14 | One signature of the owner, derived from the vault key | One key per computer; no signature | Nothing more to store or lose, and every computer is the same person | People share a vault |
 | D16 | Screens in the browser, from a separate small process | A window of our own; a page inside the core | No dependency, works on every system, and who does not use it pays nothing | Phones need their own app |
 | D17 | Sessions written by a program, from the events each AI offers | The AI summarises itself; reading its files of conversations | Costs no tokens, never forgets, and uses only documented formats | Summaries prove too poor to go on from |
+| D18 | Profile as ordinary notes in a reserved folder | A settings file; a new tool; marked by tags | Permissions by space, history, copies and screens already work, and it costs nothing in the tools | People need approval before an AI adds to it |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.
