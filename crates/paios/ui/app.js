@@ -2602,7 +2602,7 @@ function refresh() {
 }
 const NAV = [
   ["home", "dash", "Home"],
-  ["wiki", "book", "Wikipedia"],
+  ["wiki", "book", "Wiki"],
   ["graph", "graph", "Graph"],
   ["memories", "note", "Memories"],
   ["time", "time", "Timeline"],

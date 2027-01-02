@@ -2387,6 +2387,8 @@ a.btn {
   --link: #88a3e8;
   --green: #132a20;
   --blue: #152438;
+  --green-bar: #1d4a35;
+  --blue-bar: #213f66;
   flex: 1;
   overflow: auto;
   container-type: inline-size;
@@ -2408,6 +2410,8 @@ a.btn {
   --link: #3366cc;
   --green: #e6f5ec;
   --blue: #e9f1fb;
+  --green-bar: #cef2e0;
+  --blue-bar: #cedff2;
   color-scheme: light;
 }
 .wtop {
@@ -2687,8 +2691,14 @@ a.btn {
 .tilew.green {
   background: var(--green);
 }
+.tilew.green h2 {
+  background: var(--green-bar);
+}
 .tilew.blue {
   background: var(--blue);
+}
+.tilew.blue h2 {
+  background: var(--blue-bar);
 }
 .ports {
   display: grid;

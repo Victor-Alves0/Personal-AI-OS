@@ -277,7 +277,9 @@ export function wiki(ui) {
       pool = old.length >= 4 ? old : plain,
       know = [...new Set([0, 1, 2, 3].map((i) => pool[(day * 7919 + i * 104729) % (pool.length || 1)]))].filter(Boolean),
       md = (d) => new Date(d * 864e5).toISOString().slice(5, 10),
-      then = plain.filter((n) => n.d < day - 300 && md(n.d) === md(day)).slice(0, 5),
+      // Of earlier years, or of earlier months while there are none.
+      years = plain.filter((n) => n.d < day - 300 && md(n.d) === md(day)),
+      then = (years.length ? years : plain.filter((n) => n.d < day - 20 && md(n.d).slice(3) === md(day).slice(3))).slice(0, 5),
       news = [...W.notes].sort((a, b) => b.at - a.at).slice(0, 8),
       roots = good.filter((a) => a.path && !a.up).sort((a, b) => b.notes.size - a.notes.size),
       tile = (k, h, x) => (x ? `<section class="tilew ${k}"><h2>${t(h)}</h2>${x}</section>` : "");
@@ -287,7 +289,7 @@ export function wiki(ui) {
       return `<h3>${link(a)}</h3>${own.map((n) => `<p dir="auto">${words(short(first(n), 260), a, seen)}</p>`).join("")}<p>${link(a, t("Read the article"))}</p>`;
     };
     return {
-      html: `<div class="hello"><h1>${t("Welcome to your Wikipedia")}</h1><p>${t("Made of your own notes.")} ${act("index", many(W.list.length))} · ${count(W.notes.length)}</p></div><div class="mosaic"><div>${tile("green", "Featured article", star && taste(star))}${tile("green", "Did you know…", know.length && `<ul>${know.map((n) => `<li dir="auto">${words(short(first(n), 200), null, new Set())} ${act("note", t("Open note"), n.id)}</li>`).join("")}</ul>`)}</div><div>${tile("blue", "Recent changes", news.length && `<ul>${news.map((n) => change(n, link(home(n)))).join("")}</ul>`)}${tile("blue", "On this day", then.length && `<ul>${then.map((n) => change(n)).join("")}</ul>`)}</div></div>${tile(
+      html: `<div class="hello"><h1>${t("Welcome to your Wiki")}</h1><p>${t("Made of your own notes.")} ${act("index", many(W.list.length))} · ${count(W.notes.length)}</p></div><div class="mosaic"><div>${tile("green", "Featured article", star && taste(star))}${tile("green", "Did you know…", know.length && `<ul>${know.map((n) => `<li dir="auto">${words(short(first(n), 200), null, new Set())} ${act("note", t("Open note"), n.id)}</li>`).join("")}</ul>`)}</div><div>${tile("blue", "Recent changes", news.length && `<ul>${news.map((n) => change(n, link(home(n)))).join("")}</ul>`)}${tile("blue", "On this day", then.length && `<ul>${then.map((n) => change(n)).join("")}</ul>`)}</div></div>${tile(
         "plain",
         "Portals",
         roots.length &&
@@ -332,7 +334,7 @@ export function wiki(ui) {
     let a = here.k === "art" && W.arts.get(here.v);
     if (here.k === "art" && !a) here = { k: "main" };
     const x = !W.notes.length
-      ? { html: `<h1>${t("Wikipedia")}</h1><p>${t("No memories")}</p>` }
+      ? { html: `<h1>${t("Wiki")}</h1><p>${t("No memories")}</p>` }
       : a
         ? here.tab === "log"
           ? log(a)
@@ -342,7 +344,7 @@ export function wiki(ui) {
           : here.k === "find"
             ? results(here.v)
             : main();
-    return `<main><div id="stage"><div class="wk ${light ? "light" : ""}" tabindex="-1"><div class="wtop">${past.length ? `<button class="ib" data-wk="prev" title="${t("Back")}" aria-label="${t("Back")}">${ic("left")}</button>` : ""}<button class="logo" data-wk="main">${ic("book")}<span>${t("Wikipedia")}</span></button><form class="wfind">${ic("find")}<input id="wq" type="search" autocomplete="off" placeholder="${t("Search")}" aria-label="${t("Search")}" value="${here.k === "find" ? esc(here.v) : ""}"><div id="wsug"></div></form><span class="grow"></span><button class="ib" data-wk="random" title="${t("Random article")}" aria-label="${t("Random article")}">${ic("mix")}</button><button class="ib" data-wk="light" title="${t(light ? "Dark" : "Light")}" aria-label="${t(light ? "Dark" : "Light")}">${ic(light ? "moon" : "bulb")}</button></div><div class="wbody ${x.toc ? "" : "one"}">${x.toc ? `<div role="navigation" class="toc" aria-label="${t("Contents")}"><b>${t("Contents")}</b>${x.toc.map(([h, i]) => `<a href="#" data-wk="go" data-v="${i}" ${i ? "" : 'class="on"'} dir="auto">${esc(h)}</a>`).join("")}</div>` : ""}<article>${x.html}</article></div></div></div></main>`;
+    return `<main><div id="stage"><div class="wk ${light ? "light" : ""}" tabindex="-1"><div class="wtop">${past.length ? `<button class="ib" data-wk="prev" title="${t("Back")}" aria-label="${t("Back")}">${ic("left")}</button>` : ""}<button class="logo" data-wk="main">${ic("book")}<span>${t("Wiki")}</span></button><form class="wfind">${ic("find")}<input id="wq" type="search" autocomplete="off" placeholder="${t("Search")}" aria-label="${t("Search")}" value="${here.k === "find" ? esc(here.v) : ""}"><div id="wsug"></div></form><span class="grow"></span><button class="ib" data-wk="random" title="${t("Random article")}" aria-label="${t("Random article")}">${ic("mix")}</button><button class="ib" data-wk="light" title="${t(light ? "Dark" : "Light")}" aria-label="${t(light ? "Dark" : "Light")}">${ic(light ? "moon" : "bulb")}</button></div><div class="wbody ${x.toc ? "" : "one"}">${x.toc ? `<div role="navigation" class="toc" aria-label="${t("Contents")}"><b>${t("Contents")}</b>${x.toc.map(([h, i]) => `<a href="#" data-wk="go" data-v="${i}" ${i ? "" : 'class="on"'} dir="auto">${esc(h)}</a>`).join("")}</div>` : ""}<article>${x.html}</article></div></div></div></main>`;
   }
   /* After the page is on the screen. */
   function ready() {

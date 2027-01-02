@@ -219,6 +219,8 @@ With `never` in both, the vault stays open until `paios lock` or until the compu
 
 `paios ui` shows your memories and does most of this page without typing commands: a live graph, folders inside folders, a timeline, what led to what, the history of each note, permissions of each AI, copies and settings. In English and Portuguese; [adding a language](CONTRIBUTING.md#translate-the-screens) is one list of words.
 
+**Wiki** shows the same notes as an encyclopedia. Each folder and each tag is an article, with sections, references to the notes, categories and links to the others. It is put together when you open it: no AI writes it, and nothing is saved.
+
 It is optional and costs nothing while closed. It answers only to this computer, so not yet to your phone, loads nothing from the internet, and ends by itself a few minutes after the page is closed.
 
 ## Copies and other computers
