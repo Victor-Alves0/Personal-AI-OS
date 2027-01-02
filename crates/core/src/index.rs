@@ -98,6 +98,17 @@ pub struct Hit {
     pub coverage: f32,
 }
 
+/// The first `limit` by score. Ties go to the newest.
+pub fn best(mut hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
+    let order = |a: &Hit, b: &Hit| b.score.total_cmp(&a.score).then(b.doc.cmp(&a.doc));
+    if hits.len() > limit && limit > 0 {
+        hits.select_nth_unstable_by(limit - 1, order);
+    }
+    hits.truncate(limit);
+    hits.sort_by(order);
+    hits
+}
+
 /// A question already compared with the vocabulary.
 pub struct Question(Vec<Wanted>);
 
@@ -268,6 +279,11 @@ impl Index {
     /// The best documents. `weight` multiplies the score of each one, or
     /// leaves it out.
     pub fn search(&self, question: &Question, limit: usize, weight: impl Fn(u32) -> Option<f32>) -> Vec<Hit> {
+        best(self.every(question, weight), limit)
+    }
+
+    /// Every document with something of the question, in no order.
+    pub fn every(&self, question: &Question, weight: impl Fn(u32) -> Option<f32>) -> Vec<Hit> {
         let whole: f32 = question.0.iter().map(|w| w.idf).sum();
         let average = (self.total as f32 / self.live.max(1) as f32).max(1.0);
         #[derive(Clone, Copy, Default)]
@@ -311,22 +327,14 @@ impl Index {
                 });
             }
         }
-        let mut hits: Vec<Hit> = touched
+        touched
             .into_iter()
             .filter_map(|doc| {
                 let s = &scores[doc as usize];
                 let coverage = if whole > 0.0 { s.cover / whole } else { 0.0 };
                 weight(doc).map(|w| Hit { doc, score: s.score * w, coverage })
             })
-            .collect();
-        // Ties go to the newest.
-        let order = |a: &Hit, b: &Hit| b.score.total_cmp(&a.score).then(b.doc.cmp(&a.doc));
-        if hits.len() > limit && limit > 0 {
-            hits.select_nth_unstable_by(limit - 1, order);
-        }
-        hits.truncate(limit);
-        hits.sort_by(order);
-        hits
+            .collect()
     }
 
     /// The stretch of `text` of up to `max` bytes that best answers.

@@ -8,6 +8,7 @@ pub mod base64;
 pub mod event;
 pub mod index;
 pub mod json;
+pub mod meaning;
 pub mod query;
 pub mod secret;
 pub mod similar;
