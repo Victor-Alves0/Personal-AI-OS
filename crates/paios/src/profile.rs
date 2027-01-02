@@ -8,7 +8,7 @@ use crate::record;
 use paios_core::store::{Doc, inside};
 use paios_core::text::cut;
 
-pub const SPACE: &str = "profile";
+pub const SPACE: &str = paios_core::store::LASTING;
 /// Of everything that is told, in bytes. Every session pays for it.
 const MAX: usize = 1024;
 /// Of each note.
