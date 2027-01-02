@@ -8,5 +8,6 @@
 | 004 | [Harpocrates](004-harpocrates.md) | Post-quantum and hybrid cryptography, and its implementations | Portuguese | 2027-01-01 |
 | 005 | [Ariadne](005-ariadne.md) | Searching and reranking memories, recency, abstention and many languages | Portuguese | 2027-01-01 |
 | 006 | [Thesaurus](006-thesaurus.md) | Which database, and whether vectors fit | English | 2027-01-01 |
+| 007 | [Lethe](007-lethe.md) | Old and repeated memories, and a nearly empty vault | English | 2027-01-01 |
 
 Studies 001 to 005 are yet to be translated.

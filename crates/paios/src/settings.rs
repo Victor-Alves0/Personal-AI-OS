@@ -31,6 +31,8 @@ pub struct Settings {
     pub sessions: String,
     /// Whether every AI is told the profile: `on` or `off`.
     pub profile: String,
+    /// Whether old notes weigh less in the search: `on` or `off`.
+    pub aging: String,
 }
 
 impl Settings {
@@ -52,6 +54,7 @@ impl Settings {
             language: get("language", ""),
             sessions: get("sessions", "90d"),
             profile: get("profile", "on"),
+            aging: get("aging", "on"),
         })
     }
 
@@ -60,6 +63,7 @@ impl Settings {
         self.retention()?;
         self.sessions()?;
         self.profile()?;
+        self.aging()?;
         let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
         let j = object([
             ("idle", self.idle.as_str().into()),
@@ -69,6 +73,7 @@ impl Settings {
             ("language", self.language.as_str().into()),
             ("sessions", self.sessions.as_str().into()),
             ("profile", self.profile.as_str().into()),
+            ("aging", self.aging.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
     }
@@ -100,6 +105,14 @@ impl Settings {
         }
     }
 
+    pub fn aging(&self) -> Result<bool, String> {
+        match self.aging.as_str() {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            other => Err(format!("bad aging {other}, use on or off")),
+        }
+    }
+
     pub fn limits(&self) -> Result<Limits, String> {
         Ok(Limits { idle: limit(&self.idle)?, total: limit(&self.max)? })
     }
@@ -107,7 +120,7 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Settings { idle, max, versions, sessions, profile, .. } = self;
-        write!(f, "idle {idle}\nmax {max}\nversions {versions}\nsessions {sessions}\nprofile {profile}")
+        let Settings { idle, max, versions, sessions, profile, aging, .. } = self;
+        write!(f, "idle {idle}\nmax {max}\nversions {versions}\nsessions {sessions}\nprofile {profile}\naging {aging}")
     }
 }
