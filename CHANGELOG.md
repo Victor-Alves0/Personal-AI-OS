@@ -22,3 +22,7 @@ Nothing has been released yet. This is what `main` has, and will become 0.1.0.
 ### Changed
 
 - The vault format is now version 2. Vaults made before [#13](https://github.com/Victor-Alves0/Personal-AI-OS/pull/13) do not open.
+
+### Fixed
+
+- Opening the vault right after it locked could say that it was already open.
