@@ -267,6 +267,7 @@ Codex, Gemini CLI, Antigravity and DeepSeek Harness all read `~/.agents/skills`,
 - **The password is typed in the page**, and goes only to this computer. Private notes appear after typing it again, only in that page, until they are hidden or the vault closes.
 - **An AI gets more permission only with the password**, as in the terminal.
 - An open page does not keep the vault open: only somebody using it does.
+- **The Wiki is another way to see the notes, not another copy.** The page makes an article of each folder and each tag, every time, from the notes that it already has. It copies what they say and does not summarise, so each sentence has a reference to its note. Names of folders and tags become links where they appear, in any script; a common word that is also the name of a folder becomes one too.
 
 ### The password window
 
