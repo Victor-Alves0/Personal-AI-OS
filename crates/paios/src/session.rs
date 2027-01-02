@@ -4,6 +4,7 @@
 use crate::clients::{Clients, OPERATIONS};
 use crate::record::{self, Live};
 use crate::remote::{Place, Trouble, hurry};
+use crate::secrets::{self, Secrets};
 use crate::service::{Service, envelope, is_of};
 use crate::settings::{NEVER, Settings};
 use crate::skills::Skills;
@@ -62,6 +63,7 @@ struct Session {
     /// What the AIs are doing now. Held before the service, never after.
     live: Mutex<Vec<Live>>,
     skills: Skills,
+    secrets: Secrets,
 }
 
 #[derive(Default)]
@@ -288,6 +290,7 @@ impl Session {
         let skills = || {
             let news = self.skills.keep(&self.service, &self.dir);
             guard(&self.alerts).extend(news);
+            secrets::hint(&self.service, &self.dir);
         };
         // First, because a copy may take long.
         skills();
@@ -478,6 +481,10 @@ impl Session {
                         }
                     }
                     Some("session") if is_client => self.session(&access, &r),
+                    Some("request") if is_client => {
+                        *guard(&self.used) = Moment::now();
+                        self.secrets.request(&self.service, &self.dir, &access.name, &r)
+                    }
                     op if is_client && !op.is_some_and(|op| OPERATIONS.contains(&op)) => {
                         Err("not allowed: only the person can do this".into())
                     }
@@ -499,6 +506,19 @@ impl Session {
                     Some("sync") => Ok(self.copy(Why::Asked)),
                     Some("copies") => Ok(self.copies()),
                     Some("lock") => self.close(Some(&mut c)),
+                    Some("lend") => {
+                        *guard(&self.used) = Moment::now();
+                        self.secrets.lend(&self.service, &self.dir, &r)
+                    }
+                    Some(op @ ("secrets" | "secret")) => {
+                        let a = self.secrets.answer(&self.service, &self.dir, &r, |p| self.check(p));
+                        if op == "secret" && a.is_ok() {
+                            *guard(&self.used) = Moment::now();
+                            secrets::hint(&self.service, &self.dir);
+                            self.saved();
+                        }
+                        a
+                    }
                     Some(op @ ("skills" | "skill")) => {
                         let a = self.skills.answer(&self.service, &self.dir, &r, |p| self.check(p));
                         if op == "skill" {
@@ -670,6 +690,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         alerts: Mutex::default(),
         live: Mutex::default(),
         skills: Skills::default(),
+        secrets: Secrets::default(),
     });
     let timer = session.clone();
     std::thread::spawn(move || {

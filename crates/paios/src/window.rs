@@ -17,6 +17,7 @@ use paios_platform::screen;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -174,11 +175,15 @@ pub struct Window {
     /// One password at a time.
     trying: Mutex<()>,
     end: Mutex<Option<(Instant, End)>>,
+    /// A question, in place of the password.
+    question: Option<Json>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum End {
+    /// Opened the vault, or said yes.
     Opened,
+    Hour,
     Refused,
     Unanswered,
 }
@@ -199,14 +204,21 @@ impl Window {
     pub fn answer(&self, place: &Place, op: &str, r: &Json) -> Done {
         match op {
             "asked" => {
-                let language = Settings::load(&place.private()?)?.language;
-                Ok(object([("ai", self.client.as_str().into()), ("language", language.into())]))
+                let dir = if self.question.is_some() { place.state.clone() } else { place.private()? };
+                let language = Settings::load(&dir)?.language;
+                let question = self.question.clone().unwrap_or(Json::Null);
+                Ok(object([("ai", self.client.as_str().into()), ("language", language.into()), ("question", question)]))
             }
             "typing" => {
                 self.stay();
                 done()
             }
-            "unlock" => {
+            "yes" if self.question.is_some() => {
+                let hour = r.get("hour").and_then(Json::bool) == Some(true);
+                self.finish(if hour { End::Hour } else { End::Opened });
+                done()
+            }
+            "unlock" if self.question.is_none() => {
                 let _one = guard(&self.trying);
                 if guard(&self.end).is_some() {
                     return Err(No::Said("closed".into()));
@@ -227,7 +239,7 @@ impl Window {
             }
             "wait" => loop {
                 if let Some((_, how)) = *guard(&self.end) {
-                    return Ok((how == End::Opened).into());
+                    return Ok(matches!(how, End::Opened | End::Hour).into());
                 }
                 sleep(Duration::from_millis(50));
             },
@@ -269,6 +281,7 @@ fn show(place: Place, client: &str) -> Result<(), Fail> {
         until: Mutex::new(began + START),
         trying: Mutex::default(),
         end: Mutex::default(),
+        question: None,
     };
     let (page, address) = ui::begin(place, Some(window))?;
     let window = page.window.as_ref().expect("given above");
@@ -302,6 +315,94 @@ fn show(place: Place, client: &str) -> Result<(), Fail> {
         Rest::save(&dir, times, how == End::Refused);
     }
     Ok(())
+}
+
+/// What the person said to a question.
+pub enum Said {
+    Once,
+    Hour,
+    No,
+    /// Nobody answered in time.
+    Nothing,
+    /// There is no screen, or the person wants no windows.
+    Impossible,
+}
+
+/// How long a question waits. The request itself still has to fit in the
+/// minute that some AIs wait.
+const ANSWER: Duration = Duration::from_secs(40);
+
+/// Asks the person whether something may be done. The vault starts the window
+/// itself and hears the answer from it alone, so that no other program can
+/// answer in the person's place through the channel.
+pub fn consent(dir: &Path, client: &str, question: Json) -> Said {
+    let on = Settings::load(dir).and_then(|s| s.window()).is_ok_and(|w| w.is_some());
+    let Some(screen) = screen::screen().filter(|_| on) else { return Said::Impossible };
+    let ask = || -> std::io::Result<String> {
+        let mut c = Command::new(std::env::current_exe()?);
+        c.arg("serve-question").arg(dir).arg(client).envs(screen);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = paios_platform::detach(&mut c).spawn()?;
+        child.stdin.take().expect("piped").write_all(question.to_string().as_bytes())?;
+        let mut line = String::new();
+        // It ends by itself when the time is over.
+        std::io::BufReader::new(child.stdout.take().expect("piped")).read_line(&mut line)?;
+        let _ = child.wait();
+        Ok(line)
+    };
+    match ask().unwrap_or_default().trim() {
+        "once" => Said::Once,
+        "hour" => Said::Hour,
+        "no" => Said::No,
+        "nothing" => Said::Nothing,
+        _ => Said::Impossible,
+    }
+}
+
+/// Runs in the new process, and writes what the person said.
+pub fn question(dir: &Path, client: &str) -> ! {
+    paios_platform::harden();
+    let said = put(dir, client).unwrap_or("impossible");
+    println!("{said}");
+    std::process::exit(0)
+}
+
+fn put(dir: &Path, client: &str) -> Result<&'static str, String> {
+    let mut text = String::new();
+    std::io::stdin().lock().read_to_string(&mut text).map_err(|e| e.to_string())?;
+    let began = Instant::now();
+    let window = Window {
+        client: client.into(),
+        began,
+        time: ANSWER,
+        until: Mutex::new(began + ANSWER),
+        trying: Mutex::default(),
+        end: Mutex::default(),
+        question: Some(Json::parse(&text)?),
+    };
+    // It only reads the language, from the folder that it was given.
+    let place = Place { root: dir.into(), state: dir.into() };
+    let (page, address) = ui::begin(place, Some(window))?;
+    let window = page.window.as_ref().expect("given above");
+    if !screen::ways(&address).into_iter().any(|way| appears(way, &page, began)) {
+        return Ok("impossible");
+    }
+    loop {
+        sleep(Duration::from_millis(50));
+        if let Some((at, how)) = *guard(&window.end) {
+            // Time for the page to hear it.
+            if at.elapsed() > Duration::from_millis(300) {
+                return Ok(match how {
+                    End::Opened => "once",
+                    End::Hour => "hour",
+                    End::Refused => "no",
+                    End::Unanswered => "nothing",
+                });
+            }
+        } else if began.elapsed() > ANSWER {
+            window.finish(End::Unanswered);
+        }
+    }
 }
 
 /// Whether the page appeared this way. A browser may stay open as long as it

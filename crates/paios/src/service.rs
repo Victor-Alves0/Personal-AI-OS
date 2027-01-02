@@ -5,11 +5,12 @@
 
 use crate::profile;
 use crate::record::{self, Live, field};
+use crate::secrets::KEPT;
 use paios_core::event::{self, Event};
 use paios_core::json::{Json, object};
 use paios_core::query::{Condition, Query, plain};
 use paios_core::store::{Doc, Plan};
-use paios_core::{Access, Body, Draft, Filter, Folder, Id, Note, Store, Strength, VersionId, text, time};
+use paios_core::{Access, Body, Draft, Filter, Folder, Id, Note, Secret, Store, Strength, VersionId, text, time};
 use paios_vault::{Random, Record, Vault};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -63,14 +64,24 @@ impl Service {
         let mut problems = opened.problems;
         let events = decode(opened.records, &mut problems);
         let wrote = |(v, e): &(VersionId, Event)| match e.body {
-            Body::Put { id, .. } | Body::Skill { id, .. } if v.device == vault.device() => Some(id),
+            Body::Put { id, .. } | Body::Skill { id, .. } | Body::Secret(Secret { id, .. })
+                if v.device == vault.device() =>
+            {
+                Some(id)
+            }
             _ => None,
         };
         let mine: Vec<Id> = events.iter().filter_map(wrote).collect();
         let (now, device) = (now(), vault.device());
-        let spent = events
-            .iter()
-            .any(|(v, e)| v.device == device && matches!(&e.body, Body::Put { note, .. } if is_spent(note, now)));
+        let spent = events.iter().any(|(v, e)| {
+            v.device == device
+                && match &e.body {
+                    Body::Put { note, .. } => is_spent(note, now),
+                    // With some time to spare, or it would be every day.
+                    Body::Used(_) => e.at + 2 * KEPT < now,
+                    _ => false,
+                }
+        });
         let mut store = Store::default();
         store.load(events);
         let erase = spent || mine.iter().any(|id| store.is_forgotten(id));
@@ -90,6 +101,10 @@ impl Service {
             let (at, id, note) = match event {
                 Some(Event { at, body: Body::Put { id, note, .. }, .. }) => (at, id, note),
                 Some(Event { body: Body::Skill { id, .. }, .. }) => return !store.is_forgotten(&id),
+                Some(Event { clock, body: Body::Secret(s), .. }) => {
+                    return !store.is_forgotten(&s.id) && store.secrets.is_current(clock, &s);
+                }
+                Some(Event { at, body: Body::Used(_), .. }) => return at + KEPT > now,
                 Some(Event { clock, body: Body::Use(u), .. }) => return store.skills.is_current_use(clock, &u),
                 // What is not understood is kept.
                 _ => return true,
@@ -735,7 +750,7 @@ pub(crate) fn decode(records: Vec<Record>, problems: &mut Vec<String>) -> Vec<(V
 /// Whether a record is a version of one of these notes.
 pub fn is_of(data: &[u8], ids: &HashSet<Id>) -> bool {
     let event = std::str::from_utf8(data).ok().and_then(|s| Event::decode(s).ok());
-    matches!(event, Some(Event { body: Body::Put { id, .. } | Body::Skill { id, .. }, .. }) if ids.contains(&id))
+    matches!(event, Some(Event { body: Body::Put { id, .. } | Body::Skill { id, .. } | Body::Secret(Secret { id, .. }), .. }) if ids.contains(&id))
 }
 
 /// Date, space and text of a result, in one line.

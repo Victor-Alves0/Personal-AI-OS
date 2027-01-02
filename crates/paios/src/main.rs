@@ -10,6 +10,7 @@ mod mcp;
 mod profile;
 mod record;
 mod remote;
+mod secrets;
 mod service;
 mod session;
 mod settings;
@@ -106,6 +107,21 @@ paios: one memory for all your AIs
   paios skill history NAME               its versions
   paios skill revert NAME N
 
+  paios secrets                          passwords and keys that the AIs use without
+                                         reading, where each goes and who uses it
+  paios secret add NAME --to SITE... [--header NAME | --query NAME | --user NAME]
+                   [--env VARIABLE] [--about TEXT] [--ai AI]... [--free]
+                                         goes only to those sites, in the header
+                                         Authorization if you say nothing. Each use
+                                         asks you first, unless --free
+  paios secret edit NAME [--value] [the same options]
+  paios secret use NAME AI|terminal off|ask|free
+  paios secret allow NAME AI [--for 1h]  without asking, for a while
+  paios secret show|remove NAME
+  paios secret log                       what they were used for
+  paios run NAME[,NAME] -- COMMAND       a command that receives them in --env. It can
+                                         read them, so it needs: secret use NAME terminal
+
   paios import FILE|-    one JSON note per line: {\"text\":\"...\"}
   paios export           the same format, NOT encrypted, to the output
 
@@ -152,6 +168,11 @@ fn main() -> ExitCode {
         && cmd == "serve-ui"
     {
         ui::run(Place { root: root.into(), state: state.into() })
+    }
+    if let [cmd, dir, client] = &all[..]
+        && cmd == "serve-question"
+    {
+        window::question(Path::new(dir), client)
     }
     if let [cmd, root, state, client] = &all[..]
         && cmd == "serve-window"
@@ -349,6 +370,9 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             Ok(format!("This computer now takes this vault as yours. Its code: {}", code.map_err(|e| e.to_string())?))
         }
         "config" => config(a, &place),
+        "secrets" => secrets::list(a, &place),
+        "secret" => secrets::command(a, &place),
+        "run" => secrets::run(a, &place),
         "skills" => skills::list(a, &place),
         "skill" => skills::command(a, &place),
         "disconnect" => connect::disconnect(a, &place),

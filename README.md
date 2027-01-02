@@ -114,6 +114,23 @@ paios profile                      # what is told in this folder
 paios config profile off
 ```
 
+### Secrets
+
+Keep a password or an API key, and let an AI **use it without reading it**. The AI writes the request; the vault adds the secret on its way out and takes it out of the answer.
+
+```sh
+paios secret add github --to api.github.com --about "my repositories"
+paios secret add shop --to api.shop.example/v1 --header X-Api-Key --ai claude
+paios secret use github claude free    # off, ask or free
+paios secret log                       # what they were used for
+```
+
+- **It only goes to the sites you chose**, in the place you chose.
+- **Each use asks you first**, in a small window that shows the whole request, unless you make it `free`.
+- **For commands in the terminal**, add `--env OPENROUTER_API_KEY`, allow it with `paios secret use NAME terminal ask`, and run `paios run NAME -- COMMAND`. The secret is taken out of what the command writes, but **the command itself can read it**, so allow this only where it is needed.
+
+An AI that was already open sees its first secret when it is opened again. Use keys with few permissions: an AI that may use one can do all that the key can. [How it works](docs/architecture/README.md#secrets).
+
 ### Skills
 
 Keep a skill once, and every AI you connected has it. Claude Code, Codex, Gemini CLI, Antigravity and DeepSeek Harness receive it in their own folder; the others ask for it through the bridge.

@@ -2,6 +2,7 @@
 //! a new event.
 
 use crate::json::{Json, object};
+use crate::secret::Secret;
 use crate::skill::{self, Skill, Use};
 use crate::{Result, invalid};
 use std::sync::Arc;
@@ -91,10 +92,24 @@ pub struct Folder {
     pub gone: bool,
 }
 
+/// A request that an AI made with a secret, for the person to see later.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Used {
+    pub name: String,
+    /// The method and the address.
+    pub what: String,
+    /// What the site answered, in a few words.
+    pub result: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Body {
     /// Creates a memory, or replaces the versions in `replaces`.
-    Put { id: Id, replaces: Vec<VersionId>, note: Note },
+    Put {
+        id: Id,
+        replaces: Vec<VersionId>,
+        note: Note,
+    },
     Forget {
         id: Id,
         /// Also from the earlier versions kept in the copies.
@@ -112,6 +127,9 @@ pub enum Body {
     },
     /// Which AIs have a skill. The most recent one for each name wins.
     Use(Use),
+    /// The most recent one for each identifier wins.
+    Secret(Secret),
+    Used(Used),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +186,12 @@ impl Event {
                 }
                 put("files", skill::files_json(skill.files()));
             }
+            Body::Secret(s) => f.append(&mut s.fields()),
+            Body::Used(u) => {
+                put("used", u.name.as_str().into());
+                put("what", u.what.as_str().into());
+                put("result", u.result.as_str().into());
+            }
             Body::Use(u) => {
                 put("use", u.name.as_str().into());
                 put("ais", Json::Obj(u.ais.iter().map(|(ai, on)| (ai.clone(), (*on).into())).collect()));
@@ -197,6 +221,13 @@ impl Event {
             let waiting = j.get("waiting").and_then(Json::bool).unwrap_or(false);
             let skill = Arc::new(Skill::new(skill::files_from(j.get("files"))?)?);
             Body::Skill { id, replaces: replaced(&j)?, waiting, skill }
+        } else if let Some(id) = id("secret") {
+            known.extend(Secret::FIELDS);
+            Body::Secret(Secret::from(id, &j)?)
+        } else if let Some(name) = j.get("used").and_then(Json::str) {
+            known.extend(["used", "what", "result"]);
+            let text = |k| j.get(k).and_then(Json::str).unwrap_or("").to_string();
+            Body::Used(Used { name: name.into(), what: text("what"), result: text("result") })
         } else if let Some(name) = j.get("use").and_then(Json::str) {
             known.extend(["use", "ais", "rest"]);
             let ais = j.get("ais").and_then(Json::obj).unwrap_or(&[]);
@@ -328,6 +359,17 @@ mod tests {
             Body::Skill { id, replaces: replaces.clone(), waiting: false, skill: skill.clone() },
             Body::Skill { id, replaces: vec![], waiting: true, skill },
             Body::Use(Use { name: "a".into(), ais: [("x".into(), true), ("y".into(), false)].into(), rest: true }),
+            Body::Used(Used { name: "a".into(), what: "GET https://a.b".into(), result: "200".into() }),
+            Body::Secret(Secret {
+                id,
+                name: "a".into(),
+                value: "abcd".into(),
+                how: crate::secret::How::parse("?k").unwrap(),
+                sites: vec!["https://a.b".into()],
+                env: "A_KEY".into(),
+                about: "b".into(),
+                ais: [("x".into(), true), ("y".into(), false)].into(),
+            }),
             Body::Folder(Folder { gone: true, icon: String::new(), color: String::new(), ..folder }),
         ] {
             let e = Event { clock: 4, at: 5, by: "me".into(), body };

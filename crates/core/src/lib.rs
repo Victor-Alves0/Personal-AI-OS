@@ -9,13 +9,15 @@ pub mod event;
 pub mod index;
 pub mod json;
 pub mod query;
+pub mod secret;
 pub mod similar;
 pub mod skill;
 pub mod store;
 pub mod text;
 pub mod time;
 
-pub use event::{Body, Event, Folder, Id, Note, VersionId};
+pub use event::{Body, Event, Folder, Id, Note, Used, VersionId};
+pub use secret::Secret;
 pub use skill::{Skill, Use};
 pub use store::{Access, Draft, Filter, Found, Store, Strength};
 

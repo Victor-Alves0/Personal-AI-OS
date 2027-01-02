@@ -1,5 +1,7 @@
 //! The real program, from end to end.
 
+#[path = "parts/secrets.rs"]
+mod secrets;
 #[path = "parts/window.rs"]
 mod window;
 

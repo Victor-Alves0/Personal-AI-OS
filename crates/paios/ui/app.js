@@ -1,5 +1,6 @@
 // The screens. They show what the program hands out and ask it for changes;
 // every rule about who may see or do something is there, not here.
+import { secrets } from "./secrets.js";
 import { skills } from "./skills.js";
 const $ = (s, e = document) => e.querySelector(s),
   $$ = (s, e = document) => [...e.querySelectorAll(s)],
@@ -48,6 +49,7 @@ const P = {
   book: "M12 7c-2-2-5-2-8-2v13c3 0 6 0 8 2 2-2 5-2 8-2V5c-3 0-6 0-8 2zM12 7v13",
   pot: "M5 10h14v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3zM3 10h18M9 7V4M12 7V3M15 7V4",
   bulb: "M9 17h6M10 20h4M8 13a5.500 5.500 0 1 1 8 0c-.8.9-1 2-1 4H9c0-2-.2-3.100-1-4z",
+  key: "M8 15a4 4 0 1 0 0-8 4 4 0 0 0 0 8M12 11h9v4M17 11v3",
   star: "M12 4l2.400 5.200 5.600.6-4.200 3.800 1.200 5.600L12 16.300 7 19.200l1.200-5.600L4 9.800l5.600-.6z",
   music:
     "M9 18V6l10-2v12M9 18a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0zM19 16a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0z",
@@ -189,6 +191,7 @@ let N = [],
   K = [];
 const forgetAll = () => {
   SKILLS.forget();
+  SECRETS.forget();
   N = [];
   SP = Object.create(null);
   LOOK = new Map();
@@ -2364,7 +2367,13 @@ const SKILLS = skills({
   ...{ $, $$, esc, t, ic, tint, who, api, go, say, dlg, ask, secret, inp, history, ago, dayOf },
   here: () => S.open && S.at === "skills",
 });
+const SECRETS = secrets({
+  ...{ $, esc, t, ic, tint, who, api, go, say, dlg, secret, inp, clip, ago },
+  ais: () => A.map((a) => a.n),
+  here: () => S.open && S.at === "secrets",
+});
 const PAGE = {
+  secrets: () => SECRETS.page(),
   skills: () => SKILLS.page(),
   home() {
     const m = all(),
@@ -2533,6 +2542,7 @@ const NAV = [
   ["time", "time", "Timeline"],
   ["flow", "flow", "Flow"],
   ["llms", "ai", "LLMs"],
+  ["secrets", "key", "Secrets"],
   ["skills", "star", "Skills"],
   ["copies", "copy", "Copies"],
   ["options", "cog", "Settings"],
@@ -2581,7 +2591,7 @@ function draw() {
         .map((n) => go(n, "lg"))
         .join(
           "",
-        )}<button class="nb more ${["flow", "llms", "skills", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${nb(`data-do="show" aria-pressed="${S.show}"`, "screen", S.show ? "Presenting" : "Present", "lg " + (S.show ? "lit" : ""))}${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
+        )}<button class="nb more ${["flow", "llms", "secrets", "skills", "copies", "options"].includes(S.at) ? "on" : ""}" data-do="more">${ic("more")}<span>${t("More")}</span></button><div class="gap"></div>${nb(`data-do="show" aria-pressed="${S.show}"`, "screen", S.show ? "Presenting" : "Present", "lg " + (S.show ? "lit" : ""))}${S.hidden || S.priv ? nb(`data-do="priv" aria-pressed="${S.priv}"`, "eye", S.priv ? "Hide private" : "Show private", "lg " + (S.priv ? "lit" : "")) : ""}${nb('data-do="lock"', "vault", "Lock", "lg")}</nav>${PAGE[ROOMS.includes(S.at) ? "memories" : S.at]()}</div>`
     : door();
   if (S.open) {
     if (ROOMS.includes(S.at)) refresh();

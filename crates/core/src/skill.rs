@@ -345,12 +345,6 @@ impl Skills {
 }
 
 impl Store {
-    fn events(&self, access: &Access, now: u64, bodies: Vec<Body>) -> Vec<Event> {
-        let clocks = self.clock + 1..;
-        let event = |(clock, body)| Event { clock, at: now, by: access.name.clone(), body };
-        clocks.zip(bodies).map(event).collect()
-    }
-
     /// Keeps a skill, in the place of the one with the same name. Whoever
     /// calls made sure that the person wants it. `proposal` is what it was
     /// until now, if an AI proposed it.
@@ -376,7 +370,7 @@ impl Store {
             }));
         }
         bodies.extend(proposal.map(|id| Body::Forget { id, everywhere: false }));
-        Ok(self.events(&Access::owner(), now, bodies))
+        Ok(self.events("owner", now, bodies))
     }
 
     /// What an AI proposes. It does nothing until the person accepts it.
@@ -391,7 +385,7 @@ impl Store {
             return invalid("too many skills already wait for the person");
         }
         let body = Body::Skill { id: fresh, replaces: Vec::new(), waiting: true, skill: Arc::new(skill) };
-        Ok(self.events(access, now, vec![body]).pop())
+        Ok(self.events(&access.name, now, vec![body]).pop())
     }
 
     /// Without the name, or the proposal, there is nothing to forget.
@@ -400,14 +394,14 @@ impl Store {
         ids.sort();
         ids.dedup();
         let bodies = ids.into_iter().map(|id| Body::Forget { id, everywhere: false }).collect();
-        self.events(&Access::owner(), now, bodies)
+        self.events("owner", now, bodies)
     }
 
     pub fn plan_use(&self, u: Use, now: u64) -> Vec<Event> {
         if self.skills.usage(&u.name) == u {
             return Vec::new();
         }
-        self.events(&Access::owner(), now, vec![Body::Use(u)])
+        self.events("owner", now, vec![Body::Use(u)])
     }
 }
 
