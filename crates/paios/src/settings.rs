@@ -25,6 +25,8 @@ pub struct Settings {
     pub versions: String,
     /// Places that receive an encrypted copy.
     pub copies: Vec<Place>,
+    /// Of the screens. Empty is the one of the browser.
+    pub language: String,
 }
 
 impl Settings {
@@ -38,7 +40,13 @@ impl Settings {
         let get = |k: &str, default: &str| j.get(k).and_then(Json::str).unwrap_or(default).to_string();
         let copies = j.get("copies").and_then(Json::arr).unwrap_or(&[]);
         let copies = copies.iter().filter_map(|c| c.str().map(|c| Place(c.into()))).collect();
-        Ok(Settings { idle: get("idle", "15m"), max: get("max", "8h"), versions: get("versions", "7/4/12"), copies })
+        Ok(Settings {
+            idle: get("idle", "15m"),
+            max: get("max", "8h"),
+            versions: get("versions", "7/4/12"),
+            copies,
+            language: get("language", ""),
+        })
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -50,6 +58,7 @@ impl Settings {
             ("max", self.max.as_str().into()),
             ("versions", self.versions.as_str().into()),
             ("copies", copies),
+            ("language", self.language.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
     }

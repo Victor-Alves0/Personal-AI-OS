@@ -43,6 +43,7 @@ const TOOLS: &str = r#"[
 "space":{"type":"string","description":"project or subject"},"tags":{"type":"array","items":{"type":"string"}},
 "data":{"type":"object","description":"figures to query later, like {\"amount\":12.5,\"category\":\"food\"}"},
 "until":{"type":"string","description":"YYYY-MM-DD, when it stops being true"},"replaces":{"type":"string"},
+"from":{"type":"array","items":{"type":"string"},"description":"ids of notes that led to it"},
 "private":{"type":"boolean","description":"hide it from AIs"}}},
 "annotations":{"readOnlyHint":false,"destructiveHint":false}},
 {"name":"query","description":"List, count or add up notes by their data, without reading them.",

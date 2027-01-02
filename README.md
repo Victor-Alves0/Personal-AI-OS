@@ -33,6 +33,18 @@ paios lock
 
 **Forgot the password?** `paios recover` sets a new one with the recovery key, which is shown only once: write it on paper. `paios recovery` makes another and cancels the one before. Without the password and without the key, nobody can open the vault.
 
+## On the screen
+
+```sh
+paios ui                   # opens in your browser
+```
+
+![The memories as a graph, in the browser](docs/screen.png)
+
+Everything above, and the rest of this page, without typing commands: a live graph, folders inside folders, a timeline, what led to what, the history of each note, permissions of each AI, copies and settings. In English and Portuguese; [adding a language](crates/paios/ui/languages.js) is one list of words.
+
+It is optional and costs nothing while closed. It answers only to this computer, so not yet to your phone, loads nothing from the internet, and ends by itself a few minutes after the page is closed.
+
 ## Connect your AIs
 
 ```sh
@@ -130,7 +142,8 @@ A forgotten note stays in the earlier versions until they expire, up to a year. 
 | One more daily version | 8 KB, plus the files rewritten by `forget` |
 | Searching an earlier version | 1.4 s |
 | Memory while open | 241 MB |
-| Program size | 1.6 MB |
+| Screens, with 10,000 notes | Open in 0.4 s, change in 0.1 s, 7 MB in the program |
+| Program size | 2.0 MB |
 
 How, and compared to what: [study 006](docs/research/006-thesaurus.md).
 
@@ -143,4 +156,4 @@ How, and compared to what: [study 006](docs/research/006-thesaurus.md).
 
 ## License
 
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE). The font of the screens, Host Grotesk, is under the [SIL Open Font License](crates/paios/ui/FONT-LICENSE.txt).

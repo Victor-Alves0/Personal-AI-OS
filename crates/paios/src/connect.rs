@@ -119,8 +119,12 @@ fn configure(name: &str, place: &Place, installed: bool) -> Result<String, Fail>
 pub fn disconnect(mut a: Args, place: &Place) -> Result<String, Fail> {
     let name = a.text()?;
     a.end()?;
-    let was = Clients::load(&place.private()?)?.remove(&name)?;
-    let removed = known(&name).and_then(|(ai, _, remove)| program(ai, remove));
+    remove(&name, place)
+}
+
+pub fn remove(name: &str, place: &Place) -> Result<String, Fail> {
+    let was = Clients::load(&place.private()?)?.remove(name)?;
+    let removed = known(name).and_then(|(ai, _, remove)| program(ai, remove));
     match (was, removed) {
         (false, r) if !matches!(r, Some((true, _))) => Err(Fail::Other(format!("{name} was not connected"))),
         _ => Ok(format!("{name} disconnected")),

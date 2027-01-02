@@ -545,3 +545,132 @@ fn closing_does_not_wait_for_the_network() {
     h.ok("lock", "");
     assert!(began.elapsed().as_secs() < 25, "{:?}", began.elapsed());
 }
+
+/// Asks the screens' process as a page would.
+struct Page {
+    host: String,
+    key: String,
+}
+
+impl Page {
+    fn open(h: &Home) -> Page {
+        let address = h.ok("ui --print", "");
+        let (host, ticket) = address.lines().last().unwrap().trim_start_matches("http://").split_once("/#").unwrap();
+        let mut p = Page { host: host.into(), key: String::new() };
+        let enter = format!(r#"{{"op":"enter","ticket":"{ticket}"}}"#);
+        assert_eq!(p.ask(r#"{"op":"enter","ticket":"0"}"#).0, 401);
+        let (code, answer) = p.ask(&enter);
+        assert_eq!(code, 200);
+        p.key = answer.split('"').nth(3).unwrap().into();
+        assert_eq!(p.ask(&enter).0, 401, "a ticket works once");
+        p
+    }
+
+    fn send(&self, head: &str, body: &str) -> (u16, String) {
+        let mut s = std::net::TcpStream::connect(&self.host).unwrap();
+        s.write_all(format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+        let mut all = String::new();
+        std::io::Read::read_to_string(&mut s, &mut all).unwrap();
+        let (head, body) = all.split_once("\r\n\r\n").unwrap();
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), body.into())
+    }
+
+    fn ask(&self, body: &str) -> (u16, String) {
+        self.send(&format!("POST /ask HTTP/1.1\r\nHost: {}\r\nX-Paios: {}", self.host, self.key), body)
+    }
+
+    /// Something that must work.
+    fn ok(&self, body: &str) -> String {
+        let (code, answer) = self.ask(body);
+        assert!(code == 200 && answer.starts_with(r#"{"ok":"#), "{body}: {code} {answer}");
+        answer
+    }
+
+    /// Something that must be refused, and why.
+    fn no(&self, body: &str, why: &str) {
+        let (code, answer) = self.ask(body);
+        assert!(code == 200 && answer.starts_with(r#"{"error":"#) && answer.contains(why), "{body}: {code} {answer}");
+    }
+}
+
+#[test]
+fn only_the_page_is_answered() {
+    let h = Home::new("ui-door");
+    h.unlock();
+    h.ok("remember secret-thing", "");
+    let p = Page::open(&h);
+    let notes = r#"{"op":"notes","from":0}"#;
+    assert!(p.ok(notes).contains("secret-thing"));
+    let (host, key) = (&p.host, &p.key);
+    let port = host.split(':').nth(1).unwrap();
+    for (head, code) in [
+        (format!("POST /ask HTTP/1.1\r\nHost: {host}"), 401),
+        (format!("POST /ask HTTP/1.1\r\nHost: {host}\r\nX-Paios: 00"), 401),
+        // A site, with its own name or with one made to point here.
+        (format!("POST /ask HTTP/1.1\r\nHost: {host}\r\nX-Paios: {key}\r\nOrigin: http://evil.example"), 403),
+        (format!("POST /ask HTTP/1.1\r\nHost: evil.example:{port}\r\nX-Paios: {key}"), 403),
+        (format!("GET / HTTP/1.1\r\nHost: evil.example:{port}"), 403),
+        (format!("GET /../vault.json HTTP/1.1\r\nHost: {host}"), 404),
+        (format!("GET /ask HTTP/1.1\r\nHost: {host}\r\nX-Paios: {key}"), 404),
+    ] {
+        let (got, body) = p.send(&head, notes);
+        assert!(got == code && !body.contains("secret-thing"), "{head}: {got}");
+    }
+    assert!(p.send(&format!("GET / HTTP/1.1\r\nHost: {host}"), "").1.contains("app.js"));
+}
+
+#[test]
+fn the_screens_do_everything() {
+    let h = Home::empty("ui-all");
+    let p = Page::open(&h);
+    assert!(p.ok(r#"{"op":"state"}"#).contains(r#""vault":false"#));
+    p.no(r#"{"op":"create","password":"short"}"#, "8 characters");
+    assert!(p.ok(r#"{"op":"create","password":"correct horse"}"#).contains(r#""key":""#));
+    assert_eq!(p.ask(r#"{"op":"notes","from":0}"#).0, 423);
+    p.no(r#"{"op":"unlock","password":"wrong horse"}"#, "wrong password");
+    p.ok(r#"{"op":"unlock","password":"correct horse"}"#);
+
+    let note = |text: &str, more: &str| {
+        let saved = p.ok(&format!(r#"{{"op":"remember","text":"{text}"{more}}}"#));
+        saved.trim_end_matches("\"}").rsplit(' ').next().unwrap().to_string()
+    };
+    let first = note("Ana likes tea", "");
+    let second = note("Buy tea", &format!(r#","space":"home/shop","tags":["ana"],"from":["{first}"]"#));
+    p.ok(r##"{"op":"folder","name":"home/shop","icon":"bag","color":"#3db4ff"}"##);
+    note("Ana likes coffee", &format!(r#","replaces":"{first}""#));
+    let all = p.ok(r#"{"op":"notes","from":0}"#);
+    for part in [r#"\"folder\":\"home/shop\""#, r#"\"v\":2"#, r#"\"from\":["#, "coffee"] {
+        assert!(all.contains(part), "{part} in {all}");
+    }
+    assert!(p.ok(&format!(r#"{{"op":"revisions","id":"{first}"}}"#)).contains("likes tea"));
+    p.ok(&format!(r#"{{"op":"revert","id":"{first}","version":1}}"#));
+    assert!(!p.ok(r#"{"op":"notes","from":0}"#).contains("coffee"));
+    p.ok(&format!(r#"{{"op":"forget","id":"{second}"}}"#));
+    assert!(!p.ok(r#"{"op":"notes","from":0}"#).contains("Buy tea"));
+
+    // Private notes appear only after the password, and only to this page.
+    note("the gate code", r#","private":true"#);
+    assert!(!p.ok(r#"{"op":"notes","from":0}"#).contains("gate"));
+    assert!(p.ok(r#"{"op":"look"}"#).contains(r#"\"hidden\":true"#));
+    p.no(r#"{"op":"reveal","password":"wrong horse"}"#, "wrong password");
+    p.ok(r#"{"op":"reveal","password":"correct horse"}"#);
+    assert!(p.ok(r#"{"op":"notes","from":0}"#).contains("gate"));
+    assert!(!Page::open(&h).ok(r#"{"op":"notes","from":0}"#).contains("gate"));
+    p.ok(r#"{"op":"hide"}"#);
+    assert!(!p.ok(r#"{"op":"notes","from":0}"#).contains("gate"));
+
+    // An AI gets more only with the password.
+    h.ok("connect other --space home --read-only", "");
+    p.no(r#"{"op":"ai","name":"other","write":true,"spaces":["home"]}"#, "password");
+    p.no(r#"{"op":"ai","name":"other","write":false,"spaces":null,"password":"wrong horse"}"#, "wrong password");
+    p.ok(r#"{"op":"ai","name":"other","write":true,"spaces":["home"],"password":"correct horse"}"#);
+    p.ok(r#"{"op":"ai","name":"other","write":false,"spaces":["home"]}"#);
+    p.ok(r#"{"op":"disconnect","name":"other"}"#);
+    assert!(!h.ok("clients", "").contains("other"));
+
+    p.ok(r#"{"op":"settings","idle":"5m","language":"pt"}"#);
+    p.no(r#"{"op":"settings","idle":"soon"}"#, "soon");
+    assert!(p.ok(r#"{"op":"state"}"#).contains(r#""idle":"5m""#));
+    p.ok(r#"{"op":"lock"}"#);
+    assert_eq!(p.ask(r#"{"op":"notes","from":0}"#).0, 423);
+}

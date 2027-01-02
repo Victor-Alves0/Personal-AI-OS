@@ -1,6 +1,6 @@
 //! The current state, rebuilt from the events, and the rules to change it.
 
-use crate::event::{Body, Event, Id, Note, VersionId};
+use crate::event::{Body, Event, Folder, Id, Note, VersionId};
 use crate::index::Index;
 use crate::{Error, Result, invalid};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -9,6 +9,11 @@ use std::hash::{BuildHasher, RandomState};
 pub const MAX_TEXT: usize = 256 * 1024;
 /// Shortest identifier ever shown.
 const MIN_PREFIX: usize = 4;
+
+/// Whether `space` is `folder` or something inside it.
+pub fn inside(space: &str, folder: &str) -> bool {
+    space.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || (!folder.is_empty() && rest.starts_with('/')))
+}
 
 /// What a client may do. Checked before searching, so that what it cannot see
 /// does not even influence the result.
@@ -27,7 +32,7 @@ impl Access {
         Access { name: "owner".into(), write: true, private: true, spaces: None }
     }
     fn space(&self, s: &str) -> bool {
-        self.spaces.as_ref().is_none_or(|list| list.iter().any(|x| x == s))
+        self.spaces.as_ref().is_none_or(|list| list.iter().any(|x| inside(s, x)))
     }
     pub fn sees(&self, n: &Note) -> bool {
         (self.private || !n.private) && self.space(&n.space)
@@ -64,7 +69,7 @@ pub struct Filter {
 
 impl Filter {
     fn accepts(&self, d: &Doc) -> bool {
-        self.space.as_ref().is_none_or(|s| *s == d.note.space)
+        self.space.as_ref().is_none_or(|s| inside(&d.note.space, s))
             && self.tags.iter().all(|t| d.note.tags.contains(t))
             && self.since.is_none_or(|t| d.at >= t)
             && self.before.is_none_or(|t| d.at < t)
@@ -85,6 +90,7 @@ pub struct Found<'a> {
 
 /// What to do with a draft.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // One at a time, used at once.
 pub enum Plan {
     Write(Event),
     /// The very same note is already there.
@@ -102,11 +108,23 @@ pub struct Store {
     erased: HashSet<Id>,
     /// Versions replaced before they arrived, as may happen between devices.
     outdated: HashSet<VersionId>,
+    /// How many versions each memory has had.
+    versions: HashMap<Id, u32>,
+    /// The look of each folder, and the clock that decides between two.
+    folders: BTreeMap<String, (u64, VersionId, Folder)>,
     /// Live notes by the hash of their text, to avoid duplicates.
     same: HashMap<u64, Vec<u32>>,
     hasher: RandomState,
     clock: u64,
     index: Index,
+}
+
+fn is_name(s: &str) -> bool {
+    s.len() <= 64 && !s.chars().any(char::is_control)
+}
+
+fn is_folder(s: &str) -> bool {
+    is_name(s) && s.split('/').all(|part| !part.trim().is_empty())
 }
 
 /// What can be searched in a memory.
@@ -150,6 +168,9 @@ impl Store {
     /// Everything but the index. Returns the versions that left.
     fn place(&mut self, version: VersionId, event: Event) -> Vec<u32> {
         self.clock = self.clock.max(event.clock);
+        if let Body::Put { id, .. } = &event.body {
+            *self.versions.entry(*id).or_default() += 1;
+        }
         let gone: Vec<u32> = match event.body {
             Body::Forget { id, everywhere } => {
                 self.forgotten.insert(id);
@@ -157,6 +178,13 @@ impl Store {
                     self.erased.insert(id);
                 }
                 self.heads.remove(&id).unwrap_or_default()
+            }
+            Body::Folder(f) => {
+                let new = (event.clock, version);
+                if self.folders.get(&f.name).is_none_or(|(clock, v, _)| (*clock, *v) < new) {
+                    self.folders.insert(f.name.clone(), (new.0, new.1, f));
+                }
+                Vec::new()
             }
             Body::Put { id, .. } if self.forgotten.contains(&id) => Vec::new(),
             // Its replacement came first.
@@ -209,12 +237,11 @@ impl Store {
         if note.text.len() > MAX_TEXT {
             return invalid(format!("text over {} KB, split it", MAX_TEXT / 1024));
         }
-        if note.tags.len() > 32 || note.data.len() > 64 {
-            return invalid("too many tags or data fields");
+        if note.tags.len() > 32 || note.data.len() > 64 || note.from.len() > 32 {
+            return invalid("too many tags, data fields or origins");
         }
-        let short = |s: &str| s.len() <= 64 && !s.chars().any(char::is_control);
         let names = note.tags.iter().chain([&note.space]).chain(note.data.iter().map(|(k, _)| k));
-        if !names.into_iter().all(|s| short(s)) || note.tags.iter().any(|t| t.is_empty()) {
+        if !names.into_iter().all(|s| is_name(s)) || note.tags.iter().any(|t| t.is_empty()) {
             return invalid("spaces, tags and field names take 1 to 64 characters");
         }
         let (id, replaces) = match draft.replaces {
@@ -238,6 +265,29 @@ impl Store {
             }
         };
         Ok(Plan::Write(self.event(access, now, Body::Put { id, replaces, note })))
+    }
+
+    /// Changes how a folder looks, or stops listing it.
+    pub fn plan_folder(&self, access: &Access, f: Folder, now: u64) -> Result<Event> {
+        if !access.write || !access.space(&f.name) {
+            return Err(Error::Denied("space out of reach"));
+        }
+        if !is_folder(&f.name) || ![&f.icon, &f.color].into_iter().all(|s| is_name(s)) {
+            return invalid("bad folder name");
+        }
+        if f.gone && self.docs.iter().any(|d| d.live && inside(&d.note.space, &f.name)) {
+            return invalid("the folder is not empty");
+        }
+        Ok(self.event(access, now, Body::Folder(f)))
+    }
+
+    /// Folders that were given a look, used or not.
+    pub fn folders(&self) -> impl Iterator<Item = &Folder> {
+        self.folders.values().map(|(_, _, f)| f).filter(|f| !f.gone)
+    }
+
+    pub fn versions(&self, id: &Id) -> u32 {
+        self.versions.get(id).copied().unwrap_or(0)
     }
 
     fn twin(&self, note: &Note) -> Option<Id> {
@@ -417,6 +467,38 @@ mod tests {
         let e = b.store.plan_forget(&me, &short, true, 1).unwrap();
         b.write(e);
         assert!(b.store.erased().contains(&id));
+    }
+
+    #[test]
+    fn folders_inside_folders() {
+        assert!(inside("work", "work") && inside("work/x", "work") && inside("", ""));
+        assert!(!inside("workshop", "work") && !inside("work", "work/x") && !inside("work", ""));
+        let (mut b, me) = (Bench::new(), Access::owner());
+        let put = |s: &str| Note { space: s.into(), ..note(&format!("salary in {s}")) };
+        for s in ["work", "work/x", "workshop"] {
+            b.put(&me, put(s), None).unwrap();
+        }
+        let ai = Access { name: "ai".into(), write: true, private: false, spaces: Some(vec!["work".into()]) };
+        let mut seen = b.find(&ai, "salary");
+        seen.sort();
+        assert_eq!(seen, ["salary in work", "salary in work/x"]);
+
+        let look = |color: &str, gone| Folder { name: "work".into(), icon: "bag".into(), color: color.into(), gone };
+        let (old, new) = (b.store.plan_folder(&me, look("red", false), 1).unwrap(), look("blue", false));
+        let mut later = b.store.plan_folder(&me, new.clone(), 2).unwrap();
+        later.clock += 1;
+        b.write(later);
+        // An older choice that arrives late changes nothing.
+        b.write(old);
+        assert_eq!(b.store.folders().collect::<Vec<_>>(), [&new]);
+        assert!(b.store.plan_folder(&me, look("", true), 3).is_err());
+        assert!(b.store.plan_folder(&me, Folder { name: "a//b".into(), ..Folder::default() }, 3).is_err());
+        let empty = |gone| Folder { name: "empty".into(), gone, ..Folder::default() };
+        for (gone, n) in [(false, 2), (true, 1)] {
+            let e = b.store.plan_folder(&me, empty(gone), 4).unwrap();
+            b.write(e);
+            assert_eq!(b.store.folders().count(), n);
+        }
     }
 
     #[test]
