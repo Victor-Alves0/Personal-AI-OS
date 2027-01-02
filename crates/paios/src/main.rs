@@ -20,6 +20,7 @@ mod ui;
 mod window;
 
 use args::{Args, data_field, duration};
+use paios_core::Origin;
 use paios_core::json::Json;
 use paios_core::time;
 use paios_crypto::{PasswordCost, wipe};
@@ -91,12 +92,14 @@ paios: one memory for all your AIs
 
   paios remember TEXT|-  [--space S] [--tag T]... [--data K=V]...
                          [--until DATE] [--private] [--replaces ID] [--from ID]...
+                         [--origin person|observed|inferred|web|imported]
   paios search TEXT      [--space S] [--tag T]... [--since DATE] [--before DATE]
-                         [--limit 5] [--excerpt 160]
+                         [--limit 5] [--excerpt 160] [--origin O|outside]
   paios read ID...       [--from BYTE] [--max 8000]
   paios query            [--space S] [--tag T]... [--since DATE] [--before DATE]
                          [--where K=V]... [--count] [--sum K]
                          [--by K|tag|space|month|year] [--limit 20]
+                         [--origin O|outside]
   paios similar          [--space S] [--tag T]... [--limit 20]  notes that say
                                          almost the same, in groups
   paios join ID ID...    [--text TEXT|-] the first one stays, the others leave the
@@ -696,7 +699,7 @@ fn bring(place: &Place, mut copy: remote::Place, day: Option<&str>) -> Result<pa
 
 fn filters(a: &mut Args) -> Vec<(String, Json)> {
     let mut f = vec![("tags".to_string(), a.many("tag"))];
-    for k in ["space", "since", "before"] {
+    for k in ["space", "since", "before", "origin"] {
         f.extend(a.one(k).map(|v| (k.to_string(), v.into())));
     }
     f
@@ -837,6 +840,12 @@ fn remember(mut a: Args, place: &Place) -> Result<String, Fail> {
     if let Some(d) = a.one("until") {
         let t = time::parse(&d).ok_or_else(|| Fail::Usage(format!("bad date {d}, use YYYY-MM-DD")))?;
         f.push(("until".into(), t.into()));
+    }
+    if let Some(o) = a.one("origin") {
+        if Origin::parse(&o).is_none() {
+            return Err(Fail::Usage("--origin takes person, observed, inferred, web or imported".into()));
+        }
+        f.push(("origin".into(), o.into()));
     }
     f.push(("private".into(), a.flag("private").into()));
     f.push(("tags".into(), a.many("tag")));

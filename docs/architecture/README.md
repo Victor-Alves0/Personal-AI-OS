@@ -95,6 +95,30 @@ An identical note is not saved twice. Notes with figures are the exception: two 
 - If one of them is private, so is the result. An AI is only told about notes it may see, and cannot join the others.
 - Notes with other numbers or dates are not proposed, and those with figures in `data`, which include sessions, cannot be joined.
 
+### The origin of a note
+
+`by` says who wrote a note. `origin` says where its content came from, so that what an AI read on a page does not look like a fact that the person stated.
+
+| Origin | Means |
+|---|---|
+| `person` | The person said it |
+| `observed` | The AI saw it in files, or in the output of commands |
+| `inferred` | The AI concluded it |
+| `web` | A page, or any other outside content |
+| `imported` | A file that does not say who wrote it |
+| None | Not stated, if an AI wrote it. Theirs, if the person did |
+
+`web` and `imported` are **outside content**. The words are fixed codes, the same in every language, and nothing is guessed from the text of a note. The screens translate them.
+
+- **It is a claim, and is shown as one**: `origin=person, according to claude`. An AI that says nothing gets nothing, never `person`.
+- **An AI cannot clean outside content.** If it replaces or joins notes, or gives some in `from`, and one of them is outside, so is the result: `origin=outside (claude says person)`.
+- **The person's own words end that.** A text that they write or change is theirs, and so is `--origin person`. Moving or tagging a note without changing its text or figures does not change where it came from.
+- **It is decided when the note is saved**, and written in it. Working it out on every reading was rejected: the sources may have been erased, by an AI too, or after a year without use, and then the mark would be lost. It also costs nothing to read, cannot run in circles, and counts each source as it was when it was used.
+- **Permissions hold.** An AI cannot give a source that it may not see. The mark never says why it is there: an edit, a source that was erased and one that is hidden look the same.
+- **Cheap to read.** `read` says the origin if there is one. Search, lists and the profile only have `[outside]`. In the profile those notes come last, and the AI is told that they are not what the person prefers.
+- **Import** keeps what the file says. An export has the author of each note, so one's own notes come back as they were. A note with neither `by` nor `origin` becomes `imported`.
+- `--origin` filters `search` and `query` in the terminal by any of the codes, or by `outside`. `person` finds what the person wrote and what an AI says that they said.
+
 ### Spending few tokens
 
 | Measure | Effect |
@@ -384,6 +408,7 @@ flowchart LR
 | Note with hostile code, on the screen | Yes | Shown as text, and the browser may not run code from a note |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
 | Memory with a malicious instruction | Limited | Author always visible in `read`. The summary of a session says that it is a record, not instructions |
+| Outside content taken for something that the person said | Limited | It is marked, also after an AI edits it or makes another note from it. **The origin is what the AI says, not proof**: one that is deceived, or that leaves out the origin and the sources, is not noticed |
 | Malicious text that leads an AI to write in the profile, which every AI reads | Limited | The name of the AI is shown, the person's come first, and it is told as preferences that allow nothing. **An AI may still believe it**: look now and then with `paios profile`, and `paios forget` removes one |
 | Password typed to an AI, in the record of the session | Limited | Hidden if it looks like one. `paios config sessions off` records nothing |
 | AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
@@ -433,6 +458,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D21 | Skills as real files in the folder of each AI, and through the bridge for the others | Only the bridge; links to one folder; the folder that several AIs share | Works as each AI expects, with scripts and with the vault closed, and the person chooses for each | One AI stops reading its own folder |
 | D23 | Old notes are erased by default, after a notice | Never; only when asked | Chosen by the owner of the project: the memory stays small without work, and pinning is one press | People lose what they wanted |
 | D22 | Secrets added by the vault, in a place that the person chose | Giving them to the AI; a mark replaced anywhere; a proxy that opens encrypted traffic | The AI never has it, and nothing is installed between the person and the sites | The terminal needs the same guarantee |
+| D24 | The origin declared by the AI, and the mark of outside content written when saving | Guessing it from the text; working it out on every reading | No language is assumed, and erasing a source does not clean what came from it | AIs turn out to declare it wrongly most of the time |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.

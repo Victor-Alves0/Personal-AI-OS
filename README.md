@@ -140,6 +140,19 @@ paios profile                      # what is told in this folder
 paios config profile off
 ```
 
+### Where a note came from
+
+A page that an AI read is not something you said. When an AI saves a note, it can say where the content came from: `person` (you said it), `observed` (files or commands), `inferred` (its own conclusion) or `web` (any outside content).
+
+```sh
+paios read ID                        # by claude origin=web, according to claude
+paios search "opening hours"         # [outside] marks what came from outside
+paios query --origin outside         # all of it
+paios remember "Opens at nine" --origin web
+```
+
+An AI cannot clean it: if it edits an outside note, joins it, or makes another from it and says so, the result is outside too. When you write the text yourself, it is yours. **The origin is what the AI says, not proof.** [How it works](docs/architecture/README.md#the-origin-of-a-note).
+
 ### Secrets
 
 Keep a password or an API key, and let an AI **use it without reading it**. The AI writes the request; the vault adds the secret on its way out and takes it out of the answer.

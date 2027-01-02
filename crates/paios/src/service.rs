@@ -11,7 +11,8 @@ use paios_core::json::{Json, object};
 use paios_core::query::{Condition, Query, plain};
 use paios_core::store::{Doc, Plan};
 use paios_core::{
-    Access, Aging, Body, Draft, Filter, Folder, Id, Note, Secret, Store, Strength, VersionId, text, time,
+    Access, Aging, Body, Draft, Filter, Folder, Id, Note, Origin, Secret, Source, Store, Strength, VersionId, text,
+    time,
 };
 use paios_vault::{Random, Record, Vault};
 use std::collections::{HashMap, HashSet};
@@ -279,6 +280,7 @@ impl Service {
         if let Some(ids) = replaces.as_ref().filter(|ids| ids.contains([',', ' '])) {
             return self.join(access, ids, note);
         }
+        self.store.author(access, &mut note, replaces.as_deref());
         let plan = self.store.plan(access, Draft { note, replaces }, self.fresh()?, now());
         match plan.map_err(|e| e.to_string())? {
             Plan::Exists(id) => Ok(format!("already saved {}", self.store.short(&id))),
@@ -331,7 +333,10 @@ impl Service {
         let notes = std::iter::once((all[0].0, new))
             .chain(all.drain(1..).map(|(id, n)| (id, Note { until: Some(n.until.map_or(now, |u| u.min(now))), ..n })));
         let mut events = Vec::new();
-        for (id, note) in notes {
+        for (i, (id, mut note)) in notes.enumerate() {
+            // What was said of the others was said by who wrote them.
+            note.origin = note.origin.filter(|_| i == 0);
+            self.store.author(access, &mut note, Some(&id.text()));
             let draft = Draft { note, replaces: Some(id.text()) };
             let Plan::Write(e) = self.store.plan(access, draft, id, now).map_err(|e| e.to_string())? else {
                 unreachable!("a replacement is always written")
@@ -708,7 +713,7 @@ impl Service {
             self.seen.extend(docs.iter().map(|d| d.id));
             for d in docs {
                 let n = &d.note;
-                let _ = write!(out, "{id} {} by {}", time::date(d.at), d.by);
+                let _ = write!(out, "{id} {} by {}{}", time::date(d.at), d.by, origin(d));
                 for (name, value) in [("space", &n.space), ("tags", &n.tags.join(","))] {
                     if !value.is_empty() {
                         let _ = write!(out, " {name}={value}");
@@ -798,6 +803,12 @@ impl Service {
             let fail = |e: paios_core::Error| format!("note {}: {e}", i + 1);
             let mut note = event::note_from(j).map_err(fail)?;
             note.from = note.from.iter().filter_map(|id| self.imported.get(id).copied()).collect();
+            let by = j.get("by").and_then(Json::str).filter(|b| b.len() <= 64);
+            // An export tells who wrote each note. A file that tells neither
+            // that nor the origin must not pass for the person's words.
+            if by.is_none() && !note.is_outside() {
+                note.origin = note.origin.or(Some(Origin::Imported));
+            }
             let old = j.get("id").and_then(Json::str).and_then(Id::parse);
             let at = j.get("at").and_then(Json::int).unwrap_or_else(now);
             match self.store.plan(access, Draft { note, replaces: None }, self.fresh()?, at).map_err(fail)? {
@@ -806,7 +817,7 @@ impl Service {
                     skipped += 1;
                 }
                 Plan::Write(mut e) => {
-                    if let Some(by) = j.get("by").and_then(Json::str).filter(|b| b.len() <= 64) {
+                    if let Some(by) = by {
                         e.by = by.into();
                     }
                     if let (Some(old), Body::Put { id, .. }) = (old, &e.body) {
@@ -955,9 +966,24 @@ pub fn is_of(data: &[u8], ids: &HashSet<Id>) -> bool {
     matches!(event, Some(Event { body: Body::Put { id, .. } | Body::Skill { id, .. } | Body::Secret(Secret { id, .. }), .. }) if ids.contains(&id))
 }
 
+/// Where a note came from, as its author says, and never as a fact.
+fn origin(d: &Doc) -> String {
+    let owner = d.by == "owner";
+    match (d.note.origin, d.note.outside) {
+        (Some(o), true) if !owner => format!(" origin=outside ({} says {})", d.by, o.text()),
+        (_, true) => " origin=outside".into(),
+        (Some(o), false) if !owner => format!(" origin={}, according to {}", o.text(), d.by),
+        (Some(o), false) => format!(" origin={}", o.text()),
+        (None, false) => String::new(),
+    }
+}
+
 /// Date, space and text of a result, in one line.
 fn line(at: u64, note: &Note, excerpt: &str, show_space: bool) -> String {
     let mut out = time::date(at);
+    if note.is_outside() {
+        out.push_str(" [outside]");
+    }
     if show_space && !note.space.is_empty() {
         let _ = write!(out, " {}:", note.space);
     }
@@ -1012,6 +1038,11 @@ fn filter(r: &Json) -> Result<Filter, String> {
         tags: list(r, "tags")?,
         since: day("since")?,
         before: day("before")?,
+        origin: match r.get("origin").and_then(Json::str) {
+            None => None,
+            Some("outside") => Some(Source::Outside),
+            Some(o) => Some(Source::Origin(Origin::parse(o).ok_or("bad origin")?)),
+        },
         aging: Aging::Nothing,
     })
 }

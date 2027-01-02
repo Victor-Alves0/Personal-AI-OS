@@ -64,6 +64,43 @@ impl VersionId {
     }
 }
 
+/// Where the content of a note came from, as its author says. These words are
+/// fixed codes, the same in every language.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// The person said it.
+    Person,
+    /// Seen in files, or in the output of commands.
+    Observed,
+    /// Concluded by the AI.
+    Inferred,
+    /// A page, or other content from outside.
+    Web,
+    /// Brought from a file that does not say who wrote it.
+    Imported,
+}
+
+impl Origin {
+    const ALL: [(&str, Origin); 5] = [
+        ("person", Origin::Person),
+        ("observed", Origin::Observed),
+        ("inferred", Origin::Inferred),
+        ("web", Origin::Web),
+        ("imported", Origin::Imported),
+    ];
+
+    pub fn parse(s: &str) -> Option<Origin> {
+        Self::ALL.iter().find(|(name, _)| *name == s).map(|(_, o)| *o)
+    }
+    pub fn text(self) -> &'static str {
+        Self::ALL.iter().find(|(_, o)| *o == self).expect("all are there").0
+    }
+    /// Neither the person nor the AI is its source.
+    pub fn is_outside(self) -> bool {
+        matches!(self, Origin::Web | Origin::Imported)
+    }
+}
+
 /// What the person or the AI wanted to keep.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Note {
@@ -79,6 +116,18 @@ pub struct Note {
     pub private: bool,
     /// Memories that led to this one.
     pub from: Vec<Id>,
+    /// What its author says. Nothing means not stated.
+    pub origin: Option<Origin>,
+    /// An AI made it from outside content, whatever it says in `origin`.
+    /// Written down here because the notes it came from may be erased.
+    pub outside: bool,
+}
+
+impl Note {
+    /// Not to be taken for something that the person stated.
+    pub fn is_outside(&self) -> bool {
+        self.outside || self.origin.is_some_and(Origin::is_outside)
+    }
 }
 
 /// How a folder looks. A folder is the name of a space, and `a/b` is inside
@@ -302,7 +351,7 @@ fn replaced(j: &Json) -> Result<Vec<VersionId>> {
     }
 }
 
-const NOTE_FIELDS: [&str; 7] = ["text", "space", "tags", "data", "until", "private", "from"];
+const NOTE_FIELDS: [&str; 9] = ["text", "space", "tags", "data", "until", "private", "from", "origin", "outside"];
 
 /// Empty fields are left out.
 pub fn note_fields(n: &Note) -> Vec<(String, Json)> {
@@ -327,6 +376,12 @@ pub fn note_fields(n: &Note) -> Vec<(String, Json)> {
     if !n.from.is_empty() {
         put("from", Json::Arr(n.from.iter().map(|id| id.text().into()).collect()));
     }
+    if let Some(o) = n.origin {
+        put("origin", o.text().into());
+    }
+    if n.outside {
+        put("outside", true.into());
+    }
     f
 }
 
@@ -347,6 +402,8 @@ pub fn note_from(j: &Json) -> Result<Note> {
         until: field(j, "until", Json::int)?,
         private: field(j, "private", Json::bool)?.unwrap_or(false),
         from: field(j, "from", ids)?.unwrap_or_default(),
+        origin: field(j, "origin", |v| v.str().and_then(Origin::parse))?,
+        outside: field(j, "outside", Json::bool)?.unwrap_or(false),
     })
 }
 
@@ -375,6 +432,26 @@ mod tests {
     }
 
     #[test]
+    fn the_origin_is_written_only_when_there_is_one() {
+        // As version 0.1.0 wrote it, and as it can still read it.
+        let old = r#"{"clock":1,"at":2,"by":"x","put":"7777777777777777","text":"a"}"#;
+        let e = Event::decode(old).unwrap();
+        assert_eq!(e.encode(), old);
+        let Body::Put { id, note, .. } = e.body else { panic!() };
+        assert!(note.origin.is_none() && !note.is_outside());
+        for (name, o) in Origin::ALL {
+            for text in ["القهوة بلا سكر", "猫が好き", "चाय पसंद है", "любит чай"]
+            {
+                let note = Note { text: text.into(), origin: Some(o), ..Note::default() };
+                let e = Event { clock: 1, at: 2, by: "x".into(), body: Body::Put { id, replaces: vec![], note } };
+                let written = e.encode();
+                assert!(written.ends_with(&format!(r#","origin":"{name}"}}"#)), "{written}");
+                assert_eq!(Event::decode(&written).unwrap(), e);
+            }
+        }
+    }
+
+    #[test]
     fn events_round_trip() {
         let id = Id([7; 10]);
         let note = Note {
@@ -385,6 +462,8 @@ mod tests {
             until: Some(9),
             private: true,
             from: vec![Id([3; 10])],
+            origin: Some(Origin::Inferred),
+            outside: true,
         };
         let folder = Folder { name: "work/x".into(), icon: "bag".into(), color: "#3db4ff".into(), gone: false };
         let replaces = vec![VersionId { device: u64::MAX, seq: 3 }];
@@ -420,6 +499,9 @@ mod tests {
             assert_eq!(Event::decode(&e.encode()).unwrap(), e);
         }
         assert!(Event::decode(r#"{"clock":1,"at":1,"by":"x","forget":"7777777777777777","new":1}"#).is_err());
+        assert!(
+            Event::decode(r#"{"clock":1,"at":1,"by":"x","put":"7777777777777777","text":"a","origin":"new"}"#).is_err()
+        );
         assert!(Event::decode(r#"{"clock":1,"at":1,"by":"x","merge":"7777777777777777"}"#).is_err());
     }
 }
