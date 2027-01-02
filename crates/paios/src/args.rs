@@ -4,7 +4,7 @@ use crate::Fail;
 use paios_core::json::Json;
 use std::time::Duration;
 
-const FLAGS: [&str; 6] = ["print", "private", "count", "read-only", "off", "everywhere"];
+const FLAGS: [&str; 7] = ["no-sessions", "print", "private", "count", "read-only", "off", "everywhere"];
 
 pub struct Args {
     pub command: String,

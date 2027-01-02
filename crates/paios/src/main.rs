@@ -4,7 +4,10 @@
 mod args;
 mod clients;
 mod connect;
+mod hook;
+mod hooks;
 mod mcp;
+mod record;
 mod remote;
 mod service;
 mod session;
@@ -38,7 +41,9 @@ paios: one memory for all your AIs
                                          --print only tells the address
 
   paios connect [AI]...                  give the memory to claude, codex, agy,
-                [--read-only] [--space S]...     gemini, deepseek or another
+                [--read-only] [--space S]...     gemini, deepseek or another.
+                [--no-sessions]                  Also records its sessions, so that
+                                                 the next AI knows where you stopped
   paios allow AI [--for 10m]             let it see private notes for a while
   paios clients                          who is connected
   paios disconnect AI
@@ -52,6 +57,8 @@ paios: one memory for all your AIs
   paios versions                         the days kept in the copies. search, read,
                                          query and restore take one with --at DATE
   paios config versions 7/4/12           how many days, weeks and months, or off
+  paios config sessions 90d              how long sessions are kept, never to erase
+                                         them, or off to stop recording
   paios restore PLACE    [--at DATE]     bring the vault from a copy
   paios trust                            accept the vault that is in the folder
                                          now, after the warning that it is not yours
@@ -308,6 +315,13 @@ fn run(all: Vec<String>) -> Result<String, Fail> {
             mcp::run(&place.root, &state, &client).map_err(io)?;
             std::process::exit(0)
         }
+        "hook" => {
+            let client = a.one("client").ok_or_else(|| Fail::Usage("hook needs --client NAME".into()))?;
+            let state = a.one("state").map_or(place.state, PathBuf::from);
+            a.end()?;
+            hook::run(&Place { root: place.root, state }, &client);
+            std::process::exit(0)
+        }
         "remember" => remember(a, &place),
         "search" => {
             let mut f = filters(&mut a);
@@ -406,12 +420,12 @@ fn config(mut a: Args, place: &Place) -> Result<String, Fail> {
         [] => return Ok(s.to_string()),
         [name, value] if name == "idle" => s.idle = value.clone(),
         [name, value] if name == "max" => s.max = value.clone(),
-        [name, value] if name == "versions" => {
-            s.versions = value.clone();
+        [name, value] if name == "versions" || name == "sessions" => {
+            *(if name == "versions" { &mut s.versions } else { &mut s.sessions }) = value.clone();
             s.save(&dir).map_err(Fail::Usage)?;
             return Ok(s.to_string());
         }
-        _ => return Err(Fail::Usage("config takes idle, max or versions, and a value".into())),
+        _ => return Err(Fail::Usage("config takes idle, max, versions or sessions, and a value".into())),
     }
     s.save(&dir).map_err(Fail::Usage)?;
     Ok(format!("{s}\nvalid from the next unlock"))

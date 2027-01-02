@@ -377,6 +377,12 @@ impl Store {
         self.docs.iter().filter(move |d| d.live && access.sees(&d.note) && filter.accepts(d))
     }
 
+    /// Whether this is what the memory says now, and not an earlier version.
+    pub fn is_current(&self, id: &Id, at: u64, note: &Note) -> bool {
+        let heads = self.heads.get(id).into_iter().flatten().map(|d| &self.docs[*d as usize]);
+        heads.into_iter().any(|d| d.at == at && d.note == *note)
+    }
+
     pub fn is_forgotten(&self, id: &Id) -> bool {
         self.forgotten.contains(id)
     }
