@@ -21,6 +21,10 @@ name = "paios-crypto"
 version = "0.1.0"
 
 [[package]]
+name = "paios-extract"
+version = "0.1.0"
+
+[[package]]
 name = "paios-platform"
 version = "0.1.0"
 

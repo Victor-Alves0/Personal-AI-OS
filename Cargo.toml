@@ -13,6 +13,7 @@ repository = "https://github.com/Victor-Alves0/Personal-AI-OS"
 [workspace.dependencies]
 paios-core = { path = "crates/core" }
 paios-crypto = { path = "crates/crypto" }
+paios-extract = { path = "crates/extract" }
 paios-platform = { path = "crates/platform" }
 paios-vault = { path = "crates/vault" }
 
