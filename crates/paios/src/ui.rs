@@ -408,6 +408,7 @@ impl Ui {
                     ("max", &mut s.max),
                     ("versions", &mut s.versions),
                     ("sessions", &mut s.sessions),
+                    ("profile", &mut s.profile),
                     ("window", &mut s.window),
                     ("language", &mut s.language),
                 ] {
@@ -489,6 +490,7 @@ impl Ui {
             ("max", s.max.into()),
             ("versions", s.versions.into()),
             ("sessions", s.sessions.into()),
+            ("profile", s.profile.into()),
             ("window", s.window.into()),
             ("language", s.language.into()),
             ("ais", Json::Arr(ais.collect())),

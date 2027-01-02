@@ -21,7 +21,7 @@ const PROGRAMS: [Program; 4] = [
         ai: "claude",
         file: ("CLAUDE_CONFIG_DIR", &[".claude"], "settings.json"),
         moments: &[
-            ("SessionStart", "startup|clear"),
+            ("SessionStart", "startup|clear|compact"),
             ("UserPromptSubmit", ""),
             ("PostToolUse", "Edit|Write|NotebookEdit"),
             ("Stop", ""),
@@ -33,7 +33,7 @@ const PROGRAMS: [Program; 4] = [
         ai: "codex",
         file: ("CODEX_HOME", &[".codex"], "hooks.json"),
         moments: &[
-            ("SessionStart", "startup|clear"),
+            ("SessionStart", "startup|clear|compact"),
             ("UserPromptSubmit", ""),
             ("PostToolUse", "apply_patch"),
             ("Stop", ""),
@@ -164,6 +164,13 @@ fn quoted(s: &str) -> String {
     } else {
         format!("'{}'", s.replace('\'', r"'\''"))
     }
+}
+
+/// Whether this AI tells us about its sessions, and so receives the profile.
+pub fn has(ai: &str) -> bool {
+    let program = PROGRAMS.iter().find(|p| p.ai == ai);
+    let text = program.and_then(|p| std::fs::read_to_string(p.path()?).ok());
+    text.and_then(|t| Json::parse(&t).ok()).is_some_and(|j| program.unwrap().change(j.clone(), None) != Ok(j))
 }
 
 /// Puts our moments in the settings of this AI, or takes them out. Nothing

@@ -1,0 +1,17 @@
+name: Question
+description: Help with installing or using it
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `paios help` lists every command, and the [README](https://github.com/Victor-Alves0/Personal-AI-OS#readme) explains the common ones.
+
+        **Issues are public.** Never paste your password, your recovery key, files of your vault, the output of `paios export` or private notes.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: What you want to do, what you tried, and your system. Any language is fine.
+    validations:
+      required: true

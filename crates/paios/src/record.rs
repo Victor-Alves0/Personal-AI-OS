@@ -95,8 +95,7 @@ impl Live {
     }
 
     pub fn space(&self) -> String {
-        let name = self.project.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
-        let name: String = cut(name, 48).chars().filter(|c| !c.is_control()).collect();
+        let name = name(&self.project);
         if name.trim().is_empty() { SPACE.into() } else { format!("{SPACE}/{name}") }
     }
 
@@ -186,6 +185,12 @@ impl Live {
         }
         out
     }
+}
+
+/// The last part of a project's address, as it goes in the name of a folder.
+pub fn name(project: &str) -> String {
+    let name = project.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
+    cut(name, 48).chars().filter(|c| !c.is_control()).collect()
 }
 
 pub fn field<'a>(n: &'a Note, name: &str) -> Option<&'a Json> {

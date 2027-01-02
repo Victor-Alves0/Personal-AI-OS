@@ -1,0 +1,87 @@
+# Builds the programs to download. A version tag, like v0.1.0, also leaves them
+# in a draft release, which only a person publishes. See CONTRIBUTING.md.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  # Only builds, to check changes to this file.
+  pull_request:
+    paths: [.github/workflows/release.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl, so that one file works on any distribution.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-26-intel, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      # Without this, Windows asks for a library that not every computer has.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag, Cargo.toml and CHANGELOG.md agree
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -Fx "version = \"$version\"" Cargo.toml
+          grep -F "## [$version]" CHANGELOG.md
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - run: cargo test --workspace --locked --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p paios --target ${{ matrix.target }}
+      - name: Pack
+        shell: bash
+        run: |
+          name="paios-$TARGET"
+          mkdir "$name"
+          cp LICENSE "$name/"
+          cp crates/paios/ui/FONT-LICENSE.txt "$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/paios.exe" "$name/"
+            7z a "$name.zip" "$name"
+          else
+            cp "target/$TARGET/release/paios" "$name/"
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          "$name/paios" version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: paios-${{ matrix.target }}
+          path: paios-${{ matrix.target }}.*
+          if-no-files-found: error
+          retention-days: 5
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh run download "$GITHUB_RUN_ID" --dir built
+      - name: Checksums
+        run: |
+          mkdir dist
+          mv built/*/* dist/
+          cd dist
+          sha256sum -- * | tee ../SHA256SUMS
+          mv ../SHA256SUMS .
+      - name: Draft the release, with its part of CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v start="## [$version]" 'index($0, "## [") == 1 { on = index($0, start) == 1; next } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md dist/*

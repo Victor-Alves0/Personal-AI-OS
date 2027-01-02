@@ -95,6 +95,7 @@ const S = {
   max: "",
   versions: "",
   sessions: "",
+  profile: "",
   window: "",
   language: "",
   vault: true,
@@ -309,6 +310,7 @@ async function state() {
     max: s.max,
     versions: s.versions,
     sessions: s.sessions,
+    profile: s.profile,
     window: s.window,
     language: s.language || "",
     days: (s.days || []).map((d) => Date.parse(d) / 864e5).reverse(),
@@ -2425,7 +2427,7 @@ const PAGE = {
   options() {
     const r = (a, c) => `<div class="li"><div class="what">${t(a)}</div>${c}</div>`,
       b = (a, x) => `<button class="btn" data-do="${a}">${t(x)}</button>`;
-    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
+    return `<main class="page"><div class="head">${burger()}<h1>${t("Settings")}</h1></div><section class="sheet">${r("Lock when unused", sel("idle", "Lock when unused"))}${r("Longest time open", sel("max", "Longest time open"))}${r("Ask for the password in a window", sel("window", "Ask for the password in a window"))}${r("Password", b("pass", "Change"))}${r("Recovery key", b("key", "Create"))}${r("Vault code", S.code && !S.show ? `<code>${esc(S.vcode)}</code><button class="ib" data-do="copycode" aria-label="${t("Copy")}">${ic("copy")}</button><button class="ib" data-do="code" aria-label="${t("Hide")}">${ic("x")}</button>` : `<button class="ib" data-do="code" aria-label="${t("Show")}">${ic("eye")}</button>`)}</section><section class="sheet">${r("Keep sessions for", sel("sessions", "Keep sessions for"))}${r("Tell the profile to LLMs", `<button class="sw" role="switch" aria-checked="${S.profile === "on"}" data-do="profile" aria-label="${t("Tell the profile to LLMs")}"></button>`)}${r("Versions: days, weeks, months", sel("versions", "Versions"))}${r("Presentation mode", `<button class="sw" role="switch" aria-checked="${S.show}" data-do="show" aria-label="${t("Presentation mode")}"></button>`)}${r("Language", sel("language", "Language"))}</section><p class="mute" style="padding:16px 4px;font-size:13.5px">Personal AI OS ${esc(S.version)}</p></main>`;
   },
 };
 function bar() {
@@ -2806,6 +2808,12 @@ const DO = {
       locked();
     });
   },
+  profile: () =>
+    go(async () => {
+      await api("settings", { profile: S.profile === "on" ? "off" : "on" });
+      await state();
+      draw();
+    }),
   async show() {
     S.show = !S.show;
     F.acc.clear();

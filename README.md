@@ -2,48 +2,61 @@
 
 One memory for all your AIs, encrypted, on your own computer.
 
-**Status:** Claude Code, Codex, Gemini, DeepSeek and any other AI that speaks MCP can share one memory, with encrypted copies and sync through any folder, cloud or private GitHub repository. The code has had no independent security review, so **do not keep your only copy of anything here**.
+Each AI keeps its own memory, or none, and you repeat yourself. With `paios`, what Claude Code saves can be found by Codex, Gemini CLI and any other AI that speaks [MCP](https://modelcontextprotocol.io). Stop in one and go on in another: the next one starts knowing where you were. The memory is yours: no account, no server of ours, and it works without internet.
 
-## Principles
+![The memories as a graph, in the browser](docs/screen.png)
 
-- **Rust, with zero external dependencies.** Ciphers are [copied from reviewed projects](crates/crypto/src/vendor/README.md) into this repository, never written by us.
-- **Cheap to run.** Nothing runs while the vault is closed. Open and idle, it uses no measurable processor time.
+> **Status: young, with no release yet.** It works on Linux, macOS and Windows, but the code has had **no independent security review** and the file format may still change. Do not keep your only copy of anything here. [What it does not do](#limits).
+
+- **Private.** Your notes are encrypted on disk and in the copies. You choose what each AI can read.
+- **Light.** Nothing runs while the vault is closed.
 - **Cheap to read.** Answers are short text, because an AI pays for every token.
-- **Yours.** No account, no server, no internet.
+- **Rust, with zero external dependencies.** Ciphers are [copied from reviewed projects](crates/crypto/src/vendor/README.md) into this repository, never written by us.
 
-## Try it
+## Install
 
-Needs [Rust](https://rustup.rs) 1.91 or newer.
+There are no ready-made programs yet, so it is built on your computer, in a minute or two.
+
+1. Install [Rust](https://rustup.rs) 1.91 or newer. It also needs the basic build tools of the system:
+
+   | System | Build tools |
+   |---|---|
+   | Linux | `gcc`, from your distribution |
+   | macOS | `xcode-select --install` |
+   | Windows | The Rust installer offers them |
+
+2. In a new terminal, the same on all three:
+
+   ```sh
+   cargo install --git https://github.com/Victor-Alves0/Personal-AI-OS paios
+   ```
+
+To update, run `paios lock`, close your AIs, and repeat the command.
+
+## First use
 
 ```sh
-cargo install --path crates/paios
-
 paios init                 # asks for a password, and shows a recovery key
 paios unlock               # opens it; by default closes after 15 idle minutes
 
 paios remember "Ana is allergic to peanuts" --tag person
-paios search "what can Ana not eat"
+paios search "what is Ana allergic to"
+
+paios connect              # gives the memory to the AIs installed here, and records their sessions
+paios ui                   # shows everything in the browser
+paios lock
+```
+
+Notes can also carry figures, to be added up without reading them one by one:
+
+```sh
 paios remember --space money --data amount=12.5 --data category=food
 paios query --space money --sum amount --by category
-
-paios lock
 ```
 
 `paios help` lists everything.
 
 **Forgot the password?** `paios recover` sets a new one with the recovery key, which is shown only once: write it on paper. `paios recovery` makes another and cancels the one before. Without the password and without the key, nobody can open the vault.
-
-## On the screen
-
-```sh
-paios ui                   # opens in your browser
-```
-
-![The memories as a graph, in the browser](docs/screen.png)
-
-Everything above, and the rest of this page, without typing commands: a live graph, folders inside folders, a timeline, what led to what, the history of each note, permissions of each AI, copies and settings. In English and Portuguese; [adding a language](crates/paios/ui/languages.js) is one list of words.
-
-It is optional and costs nothing while closed. It answers only to this computer, so not yet to your phone, loads nothing from the internet, and ends by itself a few minutes after the page is closed.
 
 ## Connect your AIs
 
@@ -51,7 +64,9 @@ It is optional and costs nothing while closed. It answers only to this computer,
 paios connect              # finds the AIs installed here and sets them up
 ```
 
-Or ask your AI: *"Install Personal AI OS from this repository and run `paios connect`."* The one thing it cannot do for you is the password: run `paios init` and `paios unlock` yourself, in your own terminal.
+Open a new session of the AI, and say: *"Remember that Ana is allergic to peanuts"*. Then ask another AI what Ana is allergic to.
+
+An AI can also do the installation, but never give it the password: run `paios init` and `paios unlock` yourself, in your own terminal.
 
 | AI | Program | Set up by `paios connect` |
 |---|---|---|
@@ -62,6 +77,8 @@ Or ask your AI: *"Install Personal AI OS from this repository and run `paios con
 | DeepSeek | DeepSeek Harness | `paios connect deepseek` gives the line to paste |
 | Any other with MCP | | `paios connect NAME` gives the settings to paste |
 
+What was tested: Claude Code and Codex, sharing the memory in real conversations. Gemini CLI and Antigravity, only up to being connected. DeepSeek Harness and the [sessions](#sessions) of Gemini CLI and Antigravity only follow the documentation. If you use one of them, [tell us how it went](https://github.com/Victor-Alves0/Personal-AI-OS/issues/new/choose).
+
 Chat websites and phone apps cannot reach a program on your computer, so they are not included.
 
 Each AI has its own permissions. By default it reads and writes everything except private notes.
@@ -70,6 +87,31 @@ Each AI has its own permissions. By default it reads and writes everything excep
 paios connect codex --read-only --space work
 paios clients
 paios disconnect codex
+```
+
+### Sessions
+
+`paios connect` also adds hooks to Claude Code, Codex, Gemini CLI and Antigravity. While the vault is open, each session becomes one encrypted note: what you asked, the files that changed and, except in Antigravity, the last answer. The next session in the same project, in any of these AIs, starts with a short summary of it. No AI is asked to write it, so the record itself costs no tokens.
+
+In Codex, type `/hooks` and trust the ones of `paios`. Passwords and keys are hidden when they look like one, which cannot recognise all of them.
+
+```sh
+paios connect claude --no-sessions   # the memory, without recording
+paios config sessions 30d            # how long they are kept; 90d unless you change it
+paios config sessions off            # record nothing
+```
+
+If you connected an AI before this existed, run `paios connect` again. [How it works](docs/architecture/README.md#sessions-and-passing-them-on).
+
+### Your profile
+
+How you like to work, told to every AI at the start of a session, in any project. Say it to an AI, or write it yourself:
+
+```sh
+paios remember "Short answers, and always metric units" --space profile
+paios remember "Here we use tabs" --space profile/boat    # only in the project boat
+paios profile                      # what is told in this folder
+paios config profile off
 ```
 
 ### Private notes
@@ -93,10 +135,16 @@ With `never` in both, the vault stays open until `paios lock` or until the compu
 
 > What an AI reads goes to the company that runs it. And an AI that can run commands on your computer can also run `paios` as if it were you: only private notes are protected from that. See [security](docs/architecture/README.md#7-security).
 
+## On the screen
+
+`paios ui` shows your memories and does most of this page without typing commands: a live graph, folders inside folders, a timeline, what led to what, the history of each note, permissions of each AI, copies and settings. In English and Portuguese; [adding a language](CONTRIBUTING.md#translate-the-screens) is one list of words.
+
+It is optional and costs nothing while closed. It answers only to this computer, so not yet to your phone, loads nothing from the internet, and ends by itself a few minutes after the page is closed.
+
 ## Copies and other computers
 
 ```sh
-paios copy ~/Dropbox/memory      # or a USB stick, a network disk, Google Drive, Syncthing...
+paios copy ~/Dropbox/memory      # a folder that exists: also on a USB stick, a network disk...
 paios copy rclone:drive:memory   # straight to a cloud, without its program
 paios copy git:https://github.com/you/memory   # a new, private and empty repository
 paios copies                     # how each one is
@@ -128,24 +176,36 @@ paios config versions 7/4/12         # days/weeks/months, or off
 
 A forgotten note stays in the earlier versions until they expire, up to a year. For what must really go, such as a password saved by mistake, use `--everywhere`.
 
-## Measured
+## Limits
 
-50,000 real texts in five languages, 40 MB, on a 4-core laptop:
+- **No independent security review.** What is protected, and what is not, is in the [security table](docs/architecture/README.md#7-security).
+- While the vault is open, a program running as you can use it, except for private notes.
+- If your password leaks, changing it does not protect copies made before. Changing the key of the vault is still to be built.
+- Chat websites and phones are not supported.
+- Search goes by words, not by meaning, so it often misses a note written in another language.
+- The screens were not yet tested in Firefox or Safari, nor the copies with a real Google Drive or GitHub account.
 
-| | |
-|---|---|
-| Search | 2 ms (median) |
-| Save, confirmed on disk | 4 to 15 ms |
-| Open the vault | 2.8 s, of which 0.8 s protect the password |
-| First copy of everything | 1.9 s |
-| Checking an up-to-date copy | 32 ms |
-| One more daily version | 8 KB, plus the files rewritten by `forget` |
-| Searching an earlier version | 1.4 s |
-| Memory while open | 241 MB |
-| Screens, with 10,000 notes | Open in 0.4 s, change in 0.1 s, 7 MB in the program |
-| Program size | 2.0 MB |
+## Speed
 
-How, and compared to what: [study 006](docs/research/006-thesaurus.md).
+50,000 real texts in five languages, 40 MB, on a laptop with 4 logical processors: a search takes 2 ms, saving 4 to 15 ms, and opening the vault 2.8 s. It uses 241 MB of memory while open, and no measurable processor time while idle. How it was measured, and compared to what: [study 006](docs/research/006-thesaurus.md).
+
+## Remove it
+
+Run `paios disconnect NAME` for each AI in `paios clients`, then `paios lock` and `cargo uninstall paios`. Your vault stays where it is until you delete it:
+
+| System | Vault | Settings of this computer |
+|---|---|---|
+| Linux | `~/.local/share/paios` | `~/.local/state/paios` |
+| macOS | `~/Library/Application Support/paios` | The same folder |
+| Windows | `%APPDATA%\paios` | `%LOCALAPPDATA%\paios` |
+
+## Help and contributing
+
+- **Question, bug or idea:** [open an issue](https://github.com/Victor-Alves0/Personal-AI-OS/issues/new/choose), in any language. Never paste your password, your recovery key or your vault.
+- **Security problem:** [report it in private](SECURITY.md).
+- **Code, translations and tests:** see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+What changed is in the [changelog](CHANGELOG.md).
 
 ## Documentation
 

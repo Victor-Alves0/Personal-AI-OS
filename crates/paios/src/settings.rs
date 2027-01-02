@@ -29,6 +29,8 @@ pub struct Settings {
     pub language: String,
     /// How long the record of a session is kept.
     pub sessions: String,
+    /// Whether every AI is told the profile: `on` or `off`.
+    pub profile: String,
     /// How long the window that asks for the password waits.
     pub window: String,
 }
@@ -51,6 +53,7 @@ impl Settings {
             copies,
             language: get("language", ""),
             sessions: get("sessions", "90d"),
+            profile: get("profile", "on"),
             window: get("window", "2m"),
         })
     }
@@ -59,6 +62,7 @@ impl Settings {
         self.limits()?;
         self.retention()?;
         self.sessions()?;
+        self.profile()?;
         self.window()?;
         let copies = Json::Arr(self.copies.iter().map(|c| c.0.as_str().into()).collect());
         let j = object([
@@ -68,6 +72,7 @@ impl Settings {
             ("copies", copies),
             ("language", self.language.as_str().into()),
             ("sessions", self.sessions.as_str().into()),
+            ("profile", self.profile.as_str().into()),
             ("window", self.window.as_str().into()),
         ]);
         paios_vault::replace_file(&dir.join(FILE), j.to_string().as_bytes()).map_err(|e| e.to_string())
@@ -92,6 +97,14 @@ impl Settings {
         if self.sessions == "off" { Ok(None) } else { limit(&self.sessions).map(Some) }
     }
 
+    pub fn profile(&self) -> Result<bool, String> {
+        match self.profile.as_str() {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            other => Err(format!("bad profile {other}, use on or off")),
+        }
+    }
+
     /// Nothing means that no window is shown.
     pub fn window(&self) -> Result<Option<Duration>, String> {
         if self.window == "off" {
@@ -113,7 +126,10 @@ impl Settings {
 
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "idle {}\nmax {}\nversions {}\n", self.idle, self.max, self.versions)?;
-        write!(f, "sessions {}\nwindow {}", self.sessions, self.window)
+        let Settings { idle, max, versions, sessions, profile, window, .. } = self;
+        write!(
+            f,
+            "idle {idle}\nmax {max}\nversions {versions}\nsessions {sessions}\nprofile {profile}\nwindow {window}"
+        )
     }
 }

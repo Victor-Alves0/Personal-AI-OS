@@ -1,0 +1,47 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Never paste your password, your recovery key, files of your vault, the output of `paios export` or private notes. Replace real notes with invented ones.
+
+        If the problem could expose somebody's memories, [report it in private](https://github.com/Victor-Alves0/Personal-AI-OS/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command or screen, what you expected, and the exact message you got.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: If you can, start from a new vault, with invented notes.
+      placeholder: |
+        1. paios remember "Ana likes tea"
+        2. paios search tea
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `paios version` shows, and when you installed it.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11, macOS 26, Ubuntu 24.04...
+    validations:
+      required: true
+  - type: input
+    id: other
+    attributes:
+      label: AI, browser or copy program, if one is involved
+      placeholder: Codex 0.180, Firefox 148, rclone 1.72...

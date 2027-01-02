@@ -3,7 +3,7 @@
 //!
 //! Each program calls this at a few moments and waits for it. So it is quick,
 //! never fails in front of the person, and costs the AI nothing except for
-//! the few lines about the session before.
+//! the profile and a few lines about the session before.
 
 use crate::{Fail, Place};
 use paios_core::json::{Json, object};
@@ -31,7 +31,8 @@ pub fn run(place: &Place, client: &str) {
     let event = read.ok().and_then(|_| Json::parse(&input).ok());
     let out = event.as_ref().and_then(|e| Some((e, moment(e)?))).and_then(|(e, m)| {
         let answer = tell(place, client, &m);
-        (m.kind == "start").then(|| reply(e, answer)).flatten()
+        // Halfway, being locked is not news.
+        (m.kind == "start" || m.kind == "again" && answer.is_some()).then(|| reply(e, answer)).flatten()
     });
     match out {
         Some(j) => println!("{j}"),
@@ -94,8 +95,10 @@ pub fn moment(e: &Json) -> Option<Moment> {
     }
     let mut m = Moment { kind: "", session, folder, prompt: String::new(), answer: String::new(), files: Vec::new() };
     m.kind = match name.as_str() {
-        // Going on, or making room, the AI still knows what happened.
+        // Going on, the AI still has what it was told. After making room, it
+        // knows what happened, but the profile may be gone.
         "SessionStart" if matches!(get("source"), "" | "startup" | "clear") => "start",
+        "SessionStart" if get("source") == "compact" => "again",
         "UserPromptSubmit" | "BeforeAgent" => {
             m.prompt = get("prompt").into();
             "prompt"
@@ -149,7 +152,7 @@ fn root(folder: &Path) -> PathBuf {
 
 /// The same project in another folder, or on another computer, has the same
 /// address. Without one, the folder is the project.
-fn project(folder: &Path) -> String {
+pub fn project(folder: &Path) -> String {
     let root = root(folder);
     remote(&root).unwrap_or_else(|| root.to_string_lossy().into_owned())
 }
@@ -202,6 +205,8 @@ mod tests {
         assert_eq!((m.session.as_str(), m.folder.to_str(), m.prompt.as_str()), ("a", Some("/p"), "go"));
         let patch = r#"{"session_id":"a","cwd":"/p","hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: a.rs\n+x\n*** Update File: b/c.rs\n"}}"#;
         assert_eq!(of(patch).unwrap().files, ["a.rs", "b/c.rs"]);
+        let m = of(r#"{"session_id":"a","cwd":"/p","hook_event_name":"SessionStart","source":"compact"}"#).unwrap();
+        assert_eq!(m.kind, "again");
         for nothing in [
             r#"{"session_id":"a","cwd":"/p","hook_event_name":"SessionStart","source":"resume"}"#,
             r#"{"session_id":"a","cwd":"/p","hook_event_name":"PreCompact"}"#,
