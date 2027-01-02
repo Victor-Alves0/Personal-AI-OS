@@ -2,6 +2,7 @@
 //! is ending it, so no key can be left behind.
 
 use crate::clients::{Clients, OPERATIONS};
+use crate::record::{self, Live};
 use crate::remote::{Place, Trouble, hurry};
 use crate::service::{Service, envelope, is_of};
 use crate::settings::{NEVER, Settings};
@@ -57,6 +58,8 @@ struct Session {
     changes: AtomicU64,
     /// What the person must know, and goes along with the next answer.
     alerts: Mutex<Vec<String>>,
+    /// What the AIs are doing now. Held before the service, never after.
+    live: Mutex<Vec<Live>>,
 }
 
 #[derive(Default)]
@@ -106,6 +109,7 @@ impl Session {
         self.listener.remove();
         // First, because a slow transfer may be holding what comes next.
         hurry();
+        self.save_sessions(|_| true);
         let service = guard(&self.service).take();
         if let Some(mut s) = service {
             s.finish();
@@ -321,6 +325,75 @@ impl Session {
         if ok { Ok(()) } else { Err("wrong password".into()) }
     }
 
+    /// Writes the sessions that changed.
+    fn save_sessions(&self, which: impl Fn(&Live) -> bool) {
+        let mut live = guard(&self.live);
+        let keep = Settings::load(&self.dir).and_then(|s| s.sessions());
+        let Ok(Some(keep)) = keep else { return live.clear() };
+        let mut saved = false;
+        for l in live.iter_mut().filter(|l| l.changed && !l.refused && !l.is_empty() && which(l)) {
+            let Ok(access) = self.client(&l.client) else { continue };
+            let Some(service) = &mut *guard(&self.service) else { return };
+            match service.save_session(&access, l, keep) {
+                Ok(()) => saved = true,
+                // Erased by the person, or out of this AI's reach.
+                Err(e) => l.refused = !e.starts_with("not saved"),
+            }
+        }
+        if saved {
+            self.changes.fetch_add(1, Relaxed);
+            *guard(&self.changed.0) = true;
+            self.changed.1.notify_one();
+        }
+    }
+
+    /// Something happened in an AI program. At the start, says where the last
+    /// session of the same project stopped.
+    fn session(&self, access: &Access, r: &Json) -> Result<String, String> {
+        *guard(&self.used) = Moment::now();
+        if Settings::load(&self.dir)?.sessions()?.is_none() {
+            return Ok(String::new());
+        }
+        let text = |k: &str| r.get(k).and_then(Json::str).unwrap_or("");
+        let (session, project) = (text("session"), text("project"));
+        if session.is_empty() || project.is_empty() {
+            return Err("missing session or project".into());
+        }
+        if text("kind") == "start" {
+            self.save_sessions(|l| l.project == project);
+            let service = guard(&self.service);
+            return Ok(service.as_ref().ok_or("locked")?.last_session(access, project, session).unwrap_or_default());
+        }
+        {
+            let mut live = guard(&self.live);
+            let same = |l: &Live| l.client == access.name && l.session == session;
+            let i = live.iter().position(same).unwrap_or_else(|| {
+                let mut l = Live::new(&access.name, session, project, now());
+                if let Some(s) = guard(&self.service).as_ref() {
+                    s.resume_session(access, &mut l);
+                }
+                live.push(l);
+                live.len() - 1
+            });
+            let l = &mut live[i];
+            l.private |= self.was_allowed(&access.name, l.began);
+            match text("kind") {
+                "prompt" => l.prompt(text("prompt"), now()),
+                "stop" => l.stop(text("prompt"), text("answer"), now()),
+                "edit" => {
+                    let files = r.get("files").and_then(Json::arr).unwrap_or(&[]);
+                    l.edit(files.iter().filter_map(|f| f.str().map(String::from)), now());
+                }
+                _ => {}
+            }
+        }
+        if text("kind") == "end" {
+            self.save_sessions(|l| l.session == session);
+            guard(&self.live).retain(|l| l.session != session || l.client != access.name);
+        }
+        Ok(String::new())
+    }
+
     /// Lets an AI see private notes for a while.
     fn allow(&self, r: &Json) -> Result<String, String> {
         let name = r.get("name").and_then(Json::str).unwrap_or("");
@@ -333,6 +406,13 @@ impl Session {
 
     fn is_allowed(&self, name: &str) -> bool {
         guard(&self.allowed).get(name).is_some_and(|(since, time)| since.elapsed() < *time)
+    }
+
+    /// Whether it could see private notes at any time since then, even if it
+    /// no longer can.
+    fn was_allowed(&self, name: &str, began: u64) -> bool {
+        let began = SystemTime::UNIX_EPOCH + Duration::from_secs(began);
+        guard(&self.allowed).get(name).is_some_and(|(s, time)| s.1.checked_add(*time).is_none_or(|end| end >= began))
     }
 
     /// What this request may see. Private notes ask for the password each time,
@@ -378,6 +458,7 @@ impl Session {
                             }
                         }
                     }
+                    Some("session") if is_client => self.session(&access, &r),
                     op if is_client && !op.is_some_and(|op| OPERATIONS.contains(&op)) => {
                         Err("not allowed: only the person can do this".into())
                     }
@@ -479,7 +560,7 @@ fn now() -> u64 {
 }
 
 /// Rounded up, in the largest unit that fits.
-fn span(d: Duration) -> String {
+pub fn span(d: Duration) -> String {
     match d.as_secs() {
         s @ 0..60 => format!("{s} s"),
         s @ 60..7200 => format!("{} min", s.div_ceil(60)),
@@ -540,6 +621,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
         changed: Default::default(),
         changes: AtomicU64::new(0),
         alerts: Mutex::default(),
+        live: Mutex::default(),
     });
     let timer = session.clone();
     std::thread::spawn(move || {
@@ -548,6 +630,7 @@ pub fn run(root: &Path, state: &Path, limits: Limits) -> ! {
             if left.is_zero() {
                 timer.close(None);
             }
+            timer.save_sessions(|l| l.saved.elapsed() >= record::SAVE);
             // Short naps, because sleeping stops counting while the computer
             // itself is asleep.
             std::thread::sleep(left.min(Duration::from_secs(60)));

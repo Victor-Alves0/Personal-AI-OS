@@ -1,6 +1,6 @@
 # Architecture
 
-**Version 0.7** · January 1, 2027 · Stages 1 to 5 and 7 built
+**Version 0.8** · January 2, 2027 · Stages 1 to 5, 7 and 8 built
 
 Editable diagram: [`architecture.drawio`](architecture.drawio) · [open in draw.io](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farchitecture.drawio) · [in Portuguese](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FVictor-Alves0%2FPersonal-AI-OS%2Fmain%2Fdocs%2Farchitecture%2Farquitetura.drawio)
 
@@ -31,6 +31,7 @@ A single executable, `paios`, plays three roles:
 | `paios unlock` | Asks for the password and starts the **core** | The vault is open | Built |
 | `paios search` and others | One-off command | The task lasts | Built |
 | `paios mcp` | **Bridge** between an AI and the core | The AI is open | Built |
+| `paios hook` | An AI program tells what happens in a session | A few milliseconds | Built |
 | `paios ui` | The screens, in the browser | The page is open | Built |
 | `paios copy`, `paios sync` | Copies the vault to folders, clouds and repositories | The vault is open | Built |
 
@@ -104,6 +105,35 @@ Locking, importing and exporting are never offered to an AI. Giving an AI more t
 
 The bridge speaks the current version of MCP (2026-07-28) and the four before it. The five tools and their instructions take under 3,000 bytes, checked by a test, because every conversation pays for them.
 
+### Sessions, and passing them on
+
+Each session of an AI becomes **one note, written without asking any AI**. The next one, in the same or another program, starts by knowing where the person stopped.
+
+`paios connect` also asks the program to run `paios hook` at a few moments, in the settings file it has for that. The rest of the file stays as it is, `disconnect` takes ours out, and `--no-sessions` leaves them out from the start.
+
+| Moment | What is kept |
+|---|---|
+| The person asks | The request, up to 400 characters. The first two and the last ten |
+| The AI changes a file | Its path, for the last 30 |
+| The AI answers | The last answer, up to 1,500 characters: its beginning and its end |
+| Another session starts in the project | Nothing. It **receives** a summary of the last one, usually under 200 tokens, and the identifier to read the rest |
+
+- **The project** is the address of its git repository, so it is the same in another folder or computer. Without one, it is the folder.
+- **Permissions hold.** An AI that only reads is not recorded, and one limited to other spaces neither records here nor receives anything. If an AI was allowed to see private notes, the record of that session is private too.
+- **Passwords and keys** are replaced by `[hidden]` when they look like one. This cannot recognise all of them.
+- **With the vault closed nothing is recorded**, because there is nowhere safe to write. Programs that can show a message say so at the start.
+- The session is held in memory and written when it ends, when another one starts in the project, when the vault closes, and every ten minutes. The versions in between leave the disk when the vault closes.
+- Kept for 90 days, then erased by each device when it opens or closes the vault. `paios config sessions` changes the time or turns it off. Moved to another folder, a session is a note like any other and stays.
+
+| Program | Starts knowing | Asked | Files | Answer | Tested with |
+|---|:-:|:-:|:-:|:-:|---|
+| Claude Code | Yes | Yes | Yes | Yes | The real program, up to its login |
+| Codex | Yes | Yes | Yes | Yes | The real program, up to its login. It asks the person to trust the hooks, in `/hooks` |
+| Gemini CLI | Yes | Yes | Yes | Yes | Its documented format |
+| Antigravity | Yes | Yes | Yes | No, it does not tell | Its documented format |
+
+Others, such as DeepSeek, have only the tools for now.
+
 ### The screens
 
 `paios ui` starts a small process that hands out the page and passes its requests to the core. It keeps no notes and no keys, and ends 5 minutes after the page is closed.
@@ -138,7 +168,7 @@ The details are in [vault format](vault-format.md).
 
 **Simultaneous edits.** If two devices change the same memory while apart, both versions are kept and the conflict is shown.
 
-**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Four limits: each device erases only its own files, when it next opens, and the copies follow; the earlier versions in the copies keep the memory until they expire, unless it is forgotten with `--everywhere`; copies that are not connected keep it until they are; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten.
+**Really erasing.** `forget` hides at once, and the file is rewritten without the memory when the vault closes. Four limits: each device erases only its own files, when it next opens, and the copies follow; the earlier versions in the copies keep the memory until they expire, unless it is forgotten with `--everywhere`; copies that are not connected keep it until they are; and a solid-state drive may keep remains, which are still encrypted. Versions replaced by an edit stay in the history until the memory is forgotten, except those of sessions.
 
 ### Copies and sync
 
@@ -240,7 +270,8 @@ flowchart LR
 | Web page trying to reach the local port | Yes | Requires a key only our page has; other origins and names are refused |
 | Note with hostile code, on the screen | Yes | Shown as text, and the browser may not run code from a note |
 | AI reading more than it should | Limited | Permissions per AI, which hold as long as the AI uses the bridge |
-| Memory with a malicious instruction | Limited | Author always visible in `read` |
+| Memory with a malicious instruction | Limited | Author always visible in `read`. The summary of a session says that it is a record, not instructions |
+| Password typed to an AI, in the record of the session | Limited | Hidden if it looks like one. `paios config sessions off` records nothing |
 | AI that runs commands on the computer, vault open | **No** | It can run `paios` as if it were the person. **Private notes stay protected**, unless it watches the password being typed |
 | Malicious program in the same account, vault open | **No** | It can use the same channel |
 | Forgotten password | Yes, with the recovery key | Kept on paper by the person. Without it there is no back door |
@@ -272,6 +303,7 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | D15 | Versions as signed lists in the copies | Whole copies by date; versions in the vault | Almost no space, and a small vault | Notes are edited so much that the log grows too large |
 | D14 | One signature of the owner, derived from the vault key | One key per computer; no signature | Nothing more to store or lose, and every computer is the same person | People share a vault |
 | D16 | Screens in the browser, from a separate small process | A window of our own; a page inside the core | No dependency, works on every system, and who does not use it pays nothing | Phones need their own app |
+| D17 | Sessions written by a program, from the events each AI offers | The AI summarises itself; reading its files of conversations | Costs no tokens, never forgets, and uses only documented formats | Summaries prove too poor to go on from |
 | D11 | Vectors optional, without a vector database | On by default | Gain only across languages ([study 006](../research/006-thesaurus.md)) | A small model beats words |
 
 **Still open:** the final name of the command.
@@ -301,3 +333,4 @@ The last one deserves attention: **the vault is local, but the answer to a searc
 | **5. Copies and sync** | Vault restored on another computer, from each destination | Done |
 | **6. Search by meaning** | Measured gain over the word search | Next; measured, not built |
 | **7. Interface** | Everything the terminal does with notes, AIs and copies, on computers and small screens | Done; to be refined |
+| **8. Sessions** | A session in one AI goes on in another, without asking for it | Done for four programs |

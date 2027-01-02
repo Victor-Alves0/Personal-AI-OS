@@ -3,6 +3,7 @@
 //! Answers are plain text, as short as they can be and still be useful: an AI
 //! pays for every token it reads.
 
+use crate::record::{self, Live, field};
 use paios_core::event::{self, Event};
 use paios_core::json::{Json, object};
 use paios_core::query::{Condition, Query, plain};
@@ -12,7 +13,7 @@ use paios_vault::{Random, Record, Vault};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 type Answer = Result<String, String>;
 
@@ -30,6 +31,17 @@ pub struct Service {
     /// What the notes of an import are called here, for those that cite them.
     imported: HashMap<Id, Id>,
     pub problems: Vec<String>,
+}
+
+/// A session that was kept for as long as the person wanted.
+fn is_spent(n: &Note, now: u64) -> bool {
+    record::is_session(n) && n.until.is_some_and(|u| u <= now)
+}
+
+/// The end of it, when it is too long, tells more.
+fn project_name(project: &str) -> Json {
+    let extra = project.chars().count().saturating_sub(200);
+    project.chars().skip(extra).collect::<String>().into()
 }
 
 fn now() -> u64 {
@@ -52,9 +64,13 @@ impl Service {
             _ => None,
         };
         let mine: Vec<Id> = events.iter().filter_map(wrote).collect();
+        let (now, device) = (now(), vault.device());
+        let spent = events
+            .iter()
+            .any(|(v, e)| v.device == device && matches!(&e.body, Body::Put { note, .. } if is_spent(note, now)));
         let mut store = Store::default();
         store.load(events);
-        let erase = mine.iter().any(|id| store.is_forgotten(id));
+        let erase = spent || mine.iter().any(|id| store.is_forgotten(id));
         let mut s = Service { vault, store, random, erase, imported: HashMap::new(), problems };
         s.erase_forgotten();
         Ok(s)
@@ -65,11 +81,13 @@ impl Service {
         if !std::mem::take(&mut self.erase) {
             return;
         }
-        let store = &self.store;
+        let (store, now) = (&self.store, now());
         let result = self.vault.compact(|data| {
             let event = std::str::from_utf8(data).ok().and_then(|s| Event::decode(s).ok());
             // What is not understood is kept.
-            !matches!(event, Some(Event { body: Body::Put { id, .. }, .. }) if store.is_forgotten(&id))
+            let Some(Event { at, body: Body::Put { id, note, .. }, .. }) = event else { return true };
+            let earlier = record::is_session(&note) && !store.is_current(&id, at, &note);
+            !store.is_forgotten(&id) && !is_spent(&note, now) && !earlier
         });
         if let Err(e) = result {
             self.erase = true;
@@ -179,6 +197,65 @@ impl Service {
                 self.write(vec![e])?;
                 Ok(format!("saved {}", self.store.short(&id)))
             }
+        }
+    }
+
+    pub fn save_session(&mut self, access: &Access, l: &mut Live, keep: Duration) -> Result<(), String> {
+        // Its own note, even if it became private meanwhile.
+        let access = &Access { private: true, ..access.clone() };
+        if let Some(id) = &l.note {
+            l.private |= self.store.read(access, id).map_err(|e| e.to_string())?.iter().any(|d| d.note.private);
+        }
+        let data = vec![
+            ("began".into(), l.began.into()),
+            ("project".into(), project_name(&l.project)),
+            ("session".into(), l.session.as_str().into()),
+        ];
+        let until = (keep != crate::settings::NEVER).then(|| now().saturating_add(keep.as_secs()));
+        let note = Note { text: l.text(), space: l.space(), data, until, private: l.private, ..Note::default() };
+        let plan = self.store.plan(access, Draft { note, replaces: l.note.clone() }, self.fresh()?, now());
+        let Plan::Write(mut e) = plan.map_err(|e| e.to_string())? else { unreachable!("it has data") };
+        let Body::Put { id, replaces, .. } = &mut e.body else { unreachable!("a draft is always a put") };
+        for v in std::mem::take(&mut l.written) {
+            if !replaces.contains(&v) {
+                replaces.push(v);
+            }
+        }
+        l.written.clone_from(replaces);
+        self.erase |= !l.written.is_empty();
+        let id = id.text();
+        self.write(vec![e])?;
+        (l.note, l.changed, l.saved) = (Some(id), false, std::time::Instant::now());
+        Ok(())
+    }
+
+    fn sessions<'a>(&'a self, access: &'a Access, project: &str) -> impl Iterator<Item = &'a Doc> {
+        static SESSIONS: std::sync::LazyLock<Filter> =
+            std::sync::LazyLock::new(|| Filter { space: Some(record::SPACE.into()), ..Filter::default() });
+        let project = project_name(project);
+        self.store.list(access, &SESSIONS).filter(move |d| field(&d.note, "project") == Some(&project))
+    }
+
+    /// Where the last one in this project stopped, except for this one.
+    pub fn last_session(&self, access: &Access, project: &str, session: &str) -> Option<String> {
+        let others =
+            self.sessions(access, project).filter(|d| field(&d.note, "session").and_then(Json::str) != Some(session));
+        let d = others.max_by_key(|d| d.at)?;
+        let ago = now().saturating_sub(d.at);
+        if ago > record::RECENT || d.note.until.is_some_and(|u| u < now()) {
+            return None;
+        }
+        let ago = crate::session::span(Duration::from_secs(ago));
+        Some(record::brief(&d.by, &ago, &self.store.short(&d.id), &d.note.text))
+    }
+
+    /// The vault may have closed and opened in the middle of a session.
+    pub fn resume_session(&self, access: &Access, l: &mut Live) {
+        let same = |d: &&Doc| d.by == l.client && field(&d.note, "session").and_then(Json::str) == Some(&l.session);
+        let all = Access { private: true, ..access.clone() };
+        let found = self.sessions(&all, &l.project).find(same).map(|d| (d.id.text(), d.note.clone()));
+        if let Some((id, note)) = found {
+            l.resume(id, &note);
         }
     }
 
@@ -558,6 +635,10 @@ fn line(at: u64, note: &Note, excerpt: &str, show_space: bool) -> String {
 }
 
 fn data(note: &Note) -> String {
+    // Of no use to who reads, and every word is paid for.
+    if record::is_session(note) {
+        return String::new();
+    }
     note.data.iter().map(|(k, v)| format!(" {k}={}", plain(v))).collect()
 }
 

@@ -4,7 +4,7 @@
 use crate::Place;
 use crate::args::Args;
 use crate::clients::{Clients, describe, valid_name, widens};
-use crate::{Fail, LOCKED_HINT};
+use crate::{Fail, LOCKED_HINT, hooks};
 use paios_core::Access;
 use paios_core::json::{Json, object};
 use std::io::IsTerminal;
@@ -37,7 +37,7 @@ fn program(ai: &str, arguments: &[&str]) -> Option<(bool, String)> {
 }
 
 pub fn connect(mut a: Args, place: &Place) -> Result<String, Fail> {
-    let (read_only, spaces) = (a.flag("read-only"), a.all("space"));
+    let (read_only, spaces, sessions) = (a.flag("read-only"), a.all("space"), !a.flag("no-sessions"));
     let mut names = std::mem::take(&mut a.rest);
     a.end()?;
     let dir = place.private()?;
@@ -68,7 +68,7 @@ pub fn connect(mut a: Args, place: &Place) -> Result<String, Fail> {
         }
         clients.set(access.clone())?;
         out.push(describe(&access));
-        out.push(configure(&name, place, found.contains(&name.as_str()))?);
+        out.push(configure(&name, place, found.contains(&name.as_str()), sessions)?);
     }
     if place.client().is_err() {
         out.push(LOCKED_HINT.into());
@@ -76,7 +76,7 @@ pub fn connect(mut a: Args, place: &Place) -> Result<String, Fail> {
     Ok(out.join("\n"))
 }
 
-fn configure(name: &str, place: &Place, installed: bool) -> Result<String, Fail> {
+fn configure(name: &str, place: &Place, installed: bool, sessions: bool) -> Result<String, Fail> {
     let text = |p: &std::path::Path| {
         p.to_str().map(String::from).ok_or_else(|| Fail::Other(format!("{} is not valid UTF-8", p.display())))
     };
@@ -91,7 +91,19 @@ fn configure(name: &str, place: &Place, installed: bool) -> Result<String, Fail>
         add.extend(bridge);
         program(name, remove);
         return match program(name, &add) {
-            Some((true, _)) => Ok(format!("  connected, open a new {name} session to use it")),
+            Some((true, _)) => {
+                let hook = [&me, "hook", "--client", name, "--vault", &root, "--state", &state];
+                let extra = match hooks::set(name, sessions.then_some(&hook)) {
+                    Ok(_) if !sessions => "",
+                    // Codex asks for it, and only the person can answer.
+                    Ok(_) if name == "codex" => {
+                        "\n  to record its sessions too, type /hooks in it and trust the ones of paios"
+                    }
+                    Ok(_) => "\n  its sessions will be recorded",
+                    Err(e) => &format!("\n  but its sessions will not be recorded. {e}"),
+                };
+                Ok(format!("  connected, open a new {name} session to use it{extra}"))
+            }
             Some((false, e)) => Err(Fail::Other(format!("{name} refused the connection: {e}"))),
             None => Err(Fail::Other(format!("{name} could not be started"))),
         };
@@ -124,6 +136,7 @@ pub fn disconnect(mut a: Args, place: &Place) -> Result<String, Fail> {
 
 pub fn remove(name: &str, place: &Place) -> Result<String, Fail> {
     let was = Clients::load(&place.private()?)?.remove(name)?;
+    hooks::set(name, None)?;
     let removed = known(name).and_then(|(ai, _, remove)| program(ai, remove));
     match (was, removed) {
         (false, r) if !matches!(r, Some((true, _))) => Err(Fail::Other(format!("{name} was not connected"))),
